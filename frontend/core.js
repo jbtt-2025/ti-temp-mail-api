@@ -604,6 +604,17 @@
   }
 
   /**
+   * Compact fixed-width date-time string (MM-DD HH:mm) for desktop table columns.
+   */
+  function formatShortDateTime(ts) {
+    const ms = toTimestampMs(ts);
+    if (!Number.isFinite(ms)) return '-';
+    const d = new Date(ms);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  /**
    * Fixed-width 24h time string (HH:mm:ss) for anti-jitter table columns.
    */
   function formatTime24(ts) {
@@ -715,6 +726,7 @@
     escapeHtml,
     formatRelativeTime,
     formatDateTime,
+    formatShortDateTime,
     formatTime24,
     normalizeAccountStatus,
     isHealthyAccount,

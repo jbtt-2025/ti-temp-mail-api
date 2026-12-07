@@ -65,7 +65,7 @@
       clearTimeout(btnEl._copyResetTimer);
     }
     const orig = btnEl.dataset.origText.trim();
-    const feedback = customLabel || (orig === '📋' ? '✔' : '✔ 已复制');
+    const feedback = customLabel || (orig === '📋' ? '✔' : orig === 'Token' ? '✔ 复制' : '✔ 已复制');
     btnEl.textContent = feedback;
     btnEl.classList.add('btn-copied');
     btnEl._copyResetTimer = setTimeout(() => {
@@ -894,11 +894,15 @@
       const meta = statusMeta(acc.status);
       const normStatus = core.normalizeAccountStatus(acc);
       const checked = state.selectedAccountIds.has(acc.id);
-      const tagsHtml = (acc.tags || [])
-        .map((t) => `<span class="tag-pill">${core.escapeHtml(t)}</span>`)
-        .join(' ');
+      const tags = Array.isArray(acc.tags) ? acc.tags : [];
+      const tagsHtml = tags
+        .map(
+          (t) => `<button type="button" class="tag-pill tag-pill-btn" data-edit-acc="${core.escapeHtml(acc.id)}" data-focus-tags="1" title="${core.escapeHtml(t)}（点击修改标签）">${core.escapeHtml(t)}</button>`
+        )
+        .join('');
       const upstreamShort = acc.upstream.replace(/^https?:\/\//i, '');
       const reasonColor = normStatus === 'error' ? 'var(--text-amber)' : 'var(--text-rose)';
+      const createdTitle = core.formatDateTime(acc.created_at);
       const syncTitle = acc.last_checked_at ? core.formatDateTime(acc.last_checked_at) : '尚未同步';
       return `
         <tr>
@@ -911,7 +915,7 @@
           </td>
           <td>
             <div class="cell-line">
-              <button class="mono cell-truncate" style="border:0;background:transparent;padding:0;color:var(--text-primary);font-weight:600;text-align:left;" data-open-acc-inbox="${core.escapeHtml(acc.id)}" type="button" title="${core.escapeHtml(acc.mail)}（点击打开收件箱）">
+              <button class="mono cell-truncate" style="border:0;background:transparent;padding:0;color:var(--text-primary);font-weight:600;text-align:left;" data-open-acc-inbox="${core.escapeHtml(acc.id)}" type="button" title="${core.escapeHtml(acc.mail)} · ${core.escapeHtml(upstreamShort)}（点击打开收件箱）">
                 ${core.escapeHtml(acc.mail)}
               </button>
               <button class="btn btn-xs" style="min-width:26px;justify-content:center;flex-shrink:0;" data-copy-text="${core.escapeHtml(acc.mail)}" data-copy-label="邮箱" type="button" title="复制邮箱">📋</button>
@@ -919,11 +923,11 @@
             </div>
             ${acc.dead_reason ? `<div class="cell-truncate" style="font-size:10px;color:${reasonColor};margin-top:2px;" title="${core.escapeHtml(acc.dead_reason)}">${core.escapeHtml(acc.dead_reason)}</div>` : ''}
           </td>
-          <td>
+          <td class="col-2xl">
             <div class="mono cell-truncate" style="font-size:11px;" title="${core.escapeHtml(acc.upstream)}">${core.escapeHtml(upstreamShort)}</div>
-            <div style="font-size:10px;color:var(--text-muted);">CREATE_TOKEN: ${acc.token ? '已配置' : '空'}</div>
+            <div style="font-size:10px;color:var(--text-muted);">TOKEN: ${acc.token ? '已配置' : '空'}</div>
           </td>
-          <td>${acc.mode === 'subdomain' ? '子域名' : '主域名'}</td>
+          <td class="col-2xl" style="white-space:nowrap;">${acc.mode === 'subdomain' ? '子域名' : '主域名'}</td>
           <td>
             <div class="cell-line">
               ${acc.latest_code ? `
@@ -933,16 +937,18 @@
               ` : '<span style="color:var(--text-muted);">-</span>'}
             </div>
           </td>
-          <td class="mono tabular" style="font-size:11px;color:var(--text-muted);white-space:nowrap;">${core.escapeHtml(core.formatDateTime(acc.created_at))}</td>
+          <td class="mono tabular" style="font-size:11px;color:var(--text-muted);white-space:nowrap;" title="${core.escapeHtml(createdTitle)}">${core.escapeHtml(core.formatShortDateTime(acc.created_at))}</td>
           <td class="mono tabular" style="font-size:11px;color:var(--text-muted);white-space:nowrap;" title="${core.escapeHtml(syncTitle)}">${core.escapeHtml(core.formatTime24(acc.last_checked_at))}</td>
-          <td>
-            <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
+          <td data-testid="account-tags-cell">
+            <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
               ${tagsHtml}
-              <button class="btn btn-xs" data-edit-acc="${core.escapeHtml(acc.id)}" type="button">🏷️ 编辑</button>
+              <button class="tag-edit-btn" data-edit-acc="${core.escapeHtml(acc.id)}" data-focus-tags="1" type="button" title="修改此账号的标签与配置">
+                <span>🏷️</span>${tags.length === 0 ? '<span>+ 标签</span>' : ''}
+              </button>
             </div>
           </td>
           <td style="text-align:right;white-space:nowrap;">
-            <div style="display:inline-flex;gap:4px;">
+            <div class="acc-actions-group">
               <button class="btn btn-xs" data-open-acc-inbox="${core.escapeHtml(acc.id)}" type="button">收件箱</button>
               <button class="btn btn-xs" data-sync-acc="${core.escapeHtml(acc.id)}" type="button">同步</button>
               <button class="btn btn-xs btn-copy-fixed" data-copy-text="${core.escapeHtml(acc.mail_token)}" data-copy-label="MAIL_TOKEN" type="button" title="复制 MAIL_TOKEN">Token</button>
@@ -959,8 +965,11 @@
         const meta = statusMeta(acc.status);
         const normStatus = core.normalizeAccountStatus(acc);
         const checked = state.selectedAccountIds.has(acc.id);
-        const tagsHtml = (acc.tags || [])
-          .map((t) => `<span class="tag-pill">${core.escapeHtml(t)}</span>`)
+        const tags = Array.isArray(acc.tags) ? acc.tags : [];
+        const tagsHtml = tags
+          .map(
+            (t) => `<button type="button" class="tag-pill tag-pill-btn tag-pill-mobile" data-edit-acc="${core.escapeHtml(acc.id)}" data-focus-tags="1">${core.escapeHtml(t)}</button>`
+          )
           .join('');
         const upstreamShort = acc.upstream.replace(/^https?:\/\//i, '');
         const reasonColor = normStatus === 'error' ? 'var(--text-amber)' : 'var(--text-rose)';
@@ -995,12 +1004,12 @@
             ${acc.dead_reason ? `<div style="font-size:11px;color:${reasonColor};word-break:break-word;">${core.escapeHtml(acc.dead_reason)}</div>` : ''}
 
             <div class="acc-card-row">
-              <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0;">
-                ${tagsHtml || '<span style="font-size:11px;color:var(--text-muted);">无标签</span>'}
+              <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;min-width:0;">
+                ${tagsHtml}
+                <button class="btn btn-xs" data-edit-acc="${core.escapeHtml(acc.id)}" data-focus-tags="1" type="button">🏷️ ${tags.length === 0 ? '+ 标签' : '改标签'}</button>
               </div>
               <div style="display:flex;gap:4px;flex-shrink:0;">
                 <button class="btn btn-xs btn-copy-fixed" data-copy-text="${core.escapeHtml(acc.mail_token)}" data-copy-label="MAIL_TOKEN" type="button">🔑 Token</button>
-                <button class="btn btn-xs" data-edit-acc="${core.escapeHtml(acc.id)}" type="button">✏️ 编辑</button>
               </div>
             </div>
 
@@ -1725,7 +1734,7 @@
     el(id).classList.add('hidden');
   }
 
-  function openEditAccountModal(accountId) {
+  function openEditAccountModal(accountId, { focusTags = false } = {}) {
     const acc = state.accounts.find((a) => a.id === accountId);
     if (!acc) return;
     state.editingAccountId = acc.id;
@@ -1735,6 +1744,15 @@
     el('editAccMailToken').value = acc.mail_token || '';
     el('editAccTags').value = (acc.tags || []).join(', ');
     openModal('editAccountModal');
+    if (focusTags) {
+      setTimeout(() => {
+        const inp = el('editAccTags');
+        if (inp) {
+          inp.focus();
+          inp.select();
+        }
+      }, 0);
+    }
   }
 
   async function saveAccountEdit({ reapplyAfter = false } = {}) {
@@ -2382,7 +2400,9 @@
       }
       const editBtn = e.target.closest('[data-edit-acc]');
       if (editBtn) {
-        openEditAccountModal(editBtn.dataset.editAcc);
+        openEditAccountModal(editBtn.dataset.editAcc, {
+          focusTags: editBtn.dataset.focusTags === '1',
+        });
         return;
       }
       const delBtn = e.target.closest('[data-delete-acc]');

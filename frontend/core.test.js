@@ -252,10 +252,12 @@ test('computeShiftSelection handles forward, reverse, and deselection ranges', (
   assert.deepEqual([...s4], ['c']);
 });
 
-test('formatTime24 produces fixed-width HH:mm:ss or fallback text', () => {
+test('formatTime24 and formatShortDateTime produce fixed-width strings or fallback text', () => {
   assert.equal(core.formatTime24(null), '未同步');
   assert.equal(core.formatTime24(''), '未同步');
-  const d = new Date(2026, 11, 7, 5, 9, 3); // local 05:09:03
+  assert.equal(core.formatShortDateTime(null), '-');
+  const d = new Date(2026, 11, 7, 5, 9, 3); // local 2026-12-07 05:09:03
   assert.equal(core.formatTime24(d.getTime()), '05:09:03');
+  assert.equal(core.formatShortDateTime(d.getTime()), '12-07 05:09');
   assert.match(core.formatTime24(Math.floor(d.getTime() / 1000)), /^\d{2}:\d{2}:\d{2}$/);
 });

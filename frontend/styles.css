@@ -539,9 +539,9 @@ button {
 }
 
 .badge-status {
-  width: 86px;
+  width: 80px;
   height: 22px;
-  padding: 0 6px;
+  padding: 0 5px;
   justify-content: center;
   border: 1px solid transparent;
   box-sizing: border-box;
@@ -1158,7 +1158,26 @@ table.data-table {
 
 table.data-table.fixed-table {
   table-layout: fixed;
-  min-width: 1180px;
+  min-width: 960px;
+}
+
+table.data-table.fixed-table thead th,
+table.data-table.fixed-table tbody td {
+  padding: 9px 8px;
+}
+
+.col-2xl {
+  display: none;
+}
+
+@media (min-width: 1536px) {
+  col.col-2xl {
+    display: table-column;
+  }
+  th.col-2xl,
+  td.col-2xl {
+    display: table-cell;
+  }
 }
 
 table.data-table thead th {
@@ -1205,9 +1224,19 @@ table.data-table tbody tr:hover {
 }
 
 .btn-copy-code {
-  min-width: 78px;
+  min-width: 72px;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.acc-actions-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.acc-actions-group .btn-xs {
+  padding: 3px 6px;
 }
 
 .btn-copied {
@@ -1287,14 +1316,50 @@ table.data-table tbody tr:hover {
 }
 
 .tag-pill {
-  display: inline-block;
-  padding: 2px 7px;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
   border-radius: 5px;
-  font-size: 10px;
+  font-size: 11px;
+  line-height: 1.25;
   font-weight: 500;
   background: var(--bg-blue-soft);
   color: var(--text-blue);
   border: 1px solid rgba(37, 99, 235, 0.25);
+  text-align: left;
+  word-break: break-word;
+  max-width: 100%;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.tag-pill-btn:hover {
+  background: rgba(37, 99, 235, 0.16);
+  border-color: rgba(37, 99, 235, 0.45);
+}
+
+.tag-pill-mobile {
+  word-break: break-all;
+}
+
+.tag-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.25;
+  flex-shrink: 0;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.tag-edit-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-blue);
+  border-color: var(--border-color);
 }
 
 /* Empty & Welcome Card */
