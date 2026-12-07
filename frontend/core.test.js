@@ -182,3 +182,80 @@ test('sanitizeEmailHtml removes script tags, event handlers, and javascript URIs
   assert.ok(!clean.includes('javascript:'));
   assert.ok(clean.includes('<p>Safe</p>'));
 });
+
+test('account status normalization merges legacy empty into healthy active and separates retryable from expired', () => {
+  assert.equal(core.normalizeAccountStatus({ status: 'active' }), 'active');
+  assert.equal(core.normalizeAccountStatus({ status: 'empty', last_checked_at: 1700000000000 }), 'active');
+  assert.equal(core.normalizeAccountStatus({ status: 'idle' }), 'idle');
+  assert.equal(core.normalizeAccountStatus({ status: 'error' }), 'error');
+  assert.equal(core.normalizeAccountStatus({ status: 'expired' }), 'expired');
+  assert.equal(core.normalizeAccountStatus({ status: 'fetching' }), 'fetching');
+  assert.equal(core.normalizeAccountStatus({ last_checked_at: 1700000000000 }), 'active');
+  assert.equal(core.normalizeAccountStatus(null), 'idle');
+
+  assert.equal(core.isHealthyAccount({ status: 'active' }), true);
+  assert.equal(core.isHealthyAccount({ status: 'empty' }), true);
+  assert.equal(core.isHealthyAccount({ status: 'idle' }), false);
+  assert.equal(core.isHealthyAccount({ status: 'error' }), false);
+  assert.equal(core.isHealthyAccount({ status: 'expired' }), false);
+
+  assert.equal(core.isRetryableAccount({ status: 'idle' }), true);
+  assert.equal(core.isRetryableAccount({ status: 'error' }), true);
+  assert.equal(core.isRetryableAccount({ status: 'active' }), false);
+  assert.equal(core.isRetryableAccount({ status: 'empty' }), false);
+  assert.equal(core.isRetryableAccount({ status: 'expired' }), false);
+  assert.equal(core.isRetryableAccount({ status: 'fetching' }), false);
+});
+
+test('paginateList slices items safely and clamps out-of-range pages', () => {
+  const empty = core.paginateList([], 3, 50);
+  assert.deepEqual(empty, { items: [], page: 1, pageSize: 50, total: 0, totalPages: 1, start: 0, end: 0 });
+
+  const list = Array.from({ length: 125 }, (_, i) => `item-${i + 1}`);
+  const p1 = core.paginateList(list, 1, 50);
+  assert.equal(p1.page, 1);
+  assert.equal(p1.totalPages, 3);
+  assert.equal(p1.start, 1);
+  assert.equal(p1.end, 50);
+  assert.equal(p1.items.length, 50);
+  assert.equal(p1.items[0], 'item-1');
+
+  const p3 = core.paginateList(list, 99, 50);
+  assert.equal(p3.page, 3);
+  assert.equal(p3.start, 101);
+  assert.equal(p3.end, 125);
+  assert.equal(p3.items.length, 25);
+  assert.equal(p3.items[24], 'item-125');
+
+  const pLow = core.paginateList(list, 0, 50);
+  assert.equal(pLow.page, 1);
+  assert.equal(pLow.start, 1);
+});
+
+test('computeShiftSelection handles forward, reverse, and deselection ranges', () => {
+  const ids = ['a', 'b', 'c', 'd', 'e'];
+
+  // Forward select from index 1 ('b') to index 3 ('d')
+  const s1 = core.computeShiftSelection(ids, new Set(['a']), 1, 3, true);
+  assert.deepEqual([...s1], ['a', 'b', 'c', 'd']);
+
+  // Reverse select from index 4 ('e') back to index 2 ('c')
+  const s2 = core.computeShiftSelection(ids, new Set(), 4, 2, true);
+  assert.deepEqual([...s2].sort(), ['c', 'd', 'e']);
+
+  // Deselect range from index 3 ('d') to index 1 ('b')
+  const s3 = core.computeShiftSelection(ids, s1, 3, 1, false);
+  assert.deepEqual([...s3], ['a']);
+
+  // Missing anchor falls back to single target index
+  const s4 = core.computeShiftSelection(ids, new Set(), -1, 2, true);
+  assert.deepEqual([...s4], ['c']);
+});
+
+test('formatTime24 produces fixed-width HH:mm:ss or fallback text', () => {
+  assert.equal(core.formatTime24(null), '未同步');
+  assert.equal(core.formatTime24(''), '未同步');
+  const d = new Date(2026, 11, 7, 5, 9, 3); // local 05:09:03
+  assert.equal(core.formatTime24(d.getTime()), '05:09:03');
+  assert.match(core.formatTime24(Math.floor(d.getTime() / 1000)), /^\d{2}:\d{2}:\d{2}$/);
+});

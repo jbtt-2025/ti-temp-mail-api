@@ -11,9 +11,14 @@
     <!-- 顶部极简导航栏 -->
     <header class="topbar">
       <div class="topbar-left">
+        <button id="btnMobileMenu" class="mobile-menu-btn" type="button" aria-label="打开导航菜单">
+          <span>☰</span>
+          <span id="mobileMenuRunningDot" class="mobile-menu-dot hidden"></span>
+        </button>
         <div class="brand">
-          <span style="font-size: 18px;">⚡</span>
+          <span class="brand-icon-desktop" style="font-size: 18px;">⚡</span>
           <span class="brand-title">Ti-TempMail 邮箱工作台</span>
+          <span id="mobileHeaderTitle" class="mobile-header-title">收件箱</span>
         </div>
         <button id="btnUpstreamChip" class="upstream-chip" title="点击修改上游 URL、TOKEN 与域名策略">
           <span>🌐</span>
@@ -24,16 +29,16 @@
 
       <div class="topbar-right">
         <div class="stats-bar">
-          <span>总邮箱: <b id="statTotalAccounts" class="mono">0</b></span>
+          <span>总邮箱: <b id="statTotalAccounts" class="mono tabular">0</b></span>
           <span>·</span>
-          <span>总邮件: <b id="statTotalEmails" class="mono">0</b></span>
+          <span>总邮件: <b id="statTotalEmails" class="mono tabular">0</b></span>
           <span>·</span>
-          <span>失效: <b id="statExpiredAccounts" class="mono" style="color: var(--text-rose);">0</b></span>
+          <span>失效: <b id="statExpiredAccounts" class="mono tabular" style="color: var(--text-rose);">0</b></span>
         </div>
 
         <button id="btnTopCreate" class="btn btn-primary btn-sm">+ 申请邮箱</button>
-        <button id="btnTopImport" class="btn btn-sm">📥 导入</button>
-        <button id="btnTopExport" class="btn btn-sm">💾 导出</button>
+        <button id="btnTopImport" class="btn btn-sm desktop-only-btn">📥 导入</button>
+        <button id="btnTopExport" class="btn btn-sm desktop-only-btn">💾 导出</button>
 
         <div class="divider-v"></div>
 
@@ -42,14 +47,25 @@
     </header>
 
     <!-- 三栏主工作台 (Shadcn Mail Layout) -->
-    <main class="workbench">
-      <!-- 栏 1: 左侧账号切换与导航栏 -->
-      <aside class="sidebar">
+    <main id="workbench" class="workbench">
+      <!-- 移动端抽屉遮罩 -->
+      <div id="mobileDrawerBackdrop" class="mobile-drawer-backdrop"></div>
+
+      <!-- 栏 1: 左侧账号切换与导航栏 (移动端为滑出抽屉) -->
+      <aside id="sidebar" class="sidebar">
+        <div class="mobile-drawer-header">
+          <div style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px;">
+            <span>⚡</span>
+            <span>工作台导航</span>
+          </div>
+          <button id="btnMobileDrawerClose" class="btn-icon" type="button" aria-label="关闭导航菜单">✕</button>
+        </div>
+
         <!-- 账号下拉切换器 -->
         <div class="switcher-box">
           <div class="switcher-meta">
             <span class="section-label">当前工作空间</span>
-            <span id="sidebarAccCount" class="pill-count mono">0 个邮箱</span>
+            <span id="sidebarAccCount" class="pill-count mono tabular">0 个邮箱</span>
           </div>
 
           <button id="btnSwitcherTrigger" class="switcher-trigger" type="button">
@@ -75,71 +91,74 @@
           </div>
         </div>
 
-        <!-- 文件夹导航 -->
-        <nav class="nav-section">
-          <button class="nav-btn active" data-folder="inbox" type="button">
-            <span>📥 收件箱</span>
-            <span id="navUnreadCount" class="badge badge-blue hidden">0</span>
-          </button>
-          <button class="nav-btn radar" data-folder="code_radar" type="button">
-            <span>⚡ 验证码雷达</span>
-            <span id="navCodeCount" class="badge badge-blue hidden">0</span>
-          </button>
-          <button class="nav-btn" data-folder="accounts" type="button">
-            <span>👥 邮箱账号管理</span>
-            <span id="navAccTotal" class="pill-count mono">0</span>
-          </button>
-        </nav>
-
-        <!-- 状态统计卡片 -->
-        <div class="sidebar-card">
-          <div style="display:flex;align-items:center;justify-content:space-between;">
-            <span class="section-label">邮箱状态</span>
-            <span id="runningJobsLabel" style="font-size:10px;color:var(--text-blue);" class="hidden">0 运行中</span>
-          </div>
-          <div class="stat-grid-2">
-            <div class="stat-tile ok">
-              <div style="font-size:11px;">有效 / 正常</div>
-              <div id="tileActiveCount" class="num mono">0</div>
-            </div>
-            <div class="stat-tile err">
-              <div style="font-size:11px;">Token 失效</div>
-              <div id="tileExpiredCount" class="num mono">0</div>
-            </div>
-          </div>
-          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted);">
-            <span>待命/空箱: <b id="tileEmptyCount" class="mono">0</b></span>
-            <span>本地存储: <b id="tileStorageKind">IndexedDB</b></span>
-          </div>
-        </div>
-
-        <!-- 自动轮询设置卡片 -->
-        <div class="sidebar-card">
-          <div style="display:flex;align-items:center;justify-content:space-between;">
-            <span style="font-size:12px;font-weight:500;">自动定时刷新</span>
-            <button id="btnTogglePolling" class="switch" type="button" aria-label="自动定时刷新">
-              <span class="switch-knob"></span>
+        <!-- 中部独立滚动区 (防小屏裁切底部操作栏) -->
+        <div class="sidebar-scroll">
+          <!-- 文件夹导航 -->
+          <nav class="nav-section">
+            <button class="nav-btn active" data-folder="inbox" type="button">
+              <span>📥 收件箱</span>
+              <span id="navUnreadCount" class="badge badge-blue tabular hidden">0</span>
             </button>
-          </div>
+            <button class="nav-btn radar" data-folder="code_radar" type="button">
+              <span>⚡ 验证码雷达</span>
+              <span id="navCodeCount" class="badge badge-blue tabular hidden">0</span>
+            </button>
+            <button class="nav-btn" data-folder="accounts" type="button">
+              <span>👥 邮箱账号管理</span>
+              <span id="navAccTotal" class="pill-count mono tabular">0</span>
+            </button>
+          </nav>
 
-          <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-muted);">
-            <span>并发拉取数 (<b id="concurrencyVal" class="mono">3</b>)</span>
-            <input id="rangeConcurrency" type="range" min="1" max="10" value="3" style="width:90px;" />
-          </div>
-
-          <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-muted);">
-            <span>刷新间隔</span>
-            <div style="display:flex;align-items:center;gap:4px;">
-              <input id="inputPollInterval" class="input mono" type="number" min="5" max="3600" step="5" value="30" style="width:66px;padding:3px 6px;text-align:right;" />
-              <span>秒</span>
+          <!-- 状态统计卡片 -->
+          <div class="sidebar-card">
+            <div class="sidebar-card-head">
+              <span class="section-label">邮箱状态</span>
+              <span id="runningJobsLabel" class="badge badge-blue tabular hidden" style="padding:1px 6px;font-size:10px;">同步中</span>
+            </div>
+            <div class="stat-grid-2">
+              <div class="stat-tile ok">
+                <div style="font-size:11px;">正常</div>
+                <div id="tileActiveCount" class="num mono tabular">0</div>
+              </div>
+              <div class="stat-tile err">
+                <div style="font-size:11px;">Token 失效</div>
+                <div id="tileExpiredCount" class="num mono tabular">0</div>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted);">
+              <span>待定/失败: <b id="tilePendingCount" class="mono tabular">0</b></span>
+              <span>本地存储: <b id="tileStorageKind">IndexedDB</b></span>
             </div>
           </div>
 
-          <div class="preset-row">
-            <button class="preset-btn" data-preset="15" type="button">15s</button>
-            <button class="preset-btn active" data-preset="30" type="button">30s</button>
-            <button class="preset-btn" data-preset="60" type="button">60s</button>
-            <button class="preset-btn" data-preset="180" type="button">180s</button>
+          <!-- 自动轮询设置卡片 -->
+          <div class="sidebar-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <span style="font-size:12px;font-weight:500;">自动定时刷新</span>
+              <button id="btnTogglePolling" class="switch" type="button" aria-label="自动定时刷新">
+                <span class="switch-knob"></span>
+              </button>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-muted);">
+              <span>并发拉取数 (<b id="concurrencyVal" class="mono tabular">3</b>)</span>
+              <input id="rangeConcurrency" type="range" min="1" max="10" value="3" style="width:90px;" />
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-muted);">
+              <span>刷新间隔</span>
+              <div style="display:flex;align-items:center;gap:4px;">
+                <input id="inputPollInterval" class="input mono tabular" type="number" min="5" max="3600" step="5" value="30" style="width:66px;padding:3px 6px;text-align:right;" />
+                <span>秒</span>
+              </div>
+            </div>
+
+            <div class="preset-row">
+              <button class="preset-btn" data-preset="15" type="button">15s</button>
+              <button class="preset-btn active" data-preset="30" type="button">30s</button>
+              <button class="preset-btn" data-preset="60" type="button">60s</button>
+              <button class="preset-btn" data-preset="180" type="button">180s</button>
+            </div>
           </div>
         </div>
 
@@ -147,6 +166,7 @@
         <div class="sidebar-footer">
           <button id="btnSidebarCreate" class="btn btn-primary" type="button">+ 批量申请邮箱</button>
           <button id="btnSyncAll" class="btn" type="button">⚡ 一键同步所有</button>
+          <button id="btnRetryPendingNav" class="btn btn-sm" type="button" disabled>🔄 补刷待定/失败 (0)</button>
           <div class="grid-2">
             <button id="btnSidebarImport" class="btn btn-sm" type="button">📥 批量导入</button>
             <button id="btnSidebarExport" class="btn btn-sm" type="button">💾 导出配置/凭证</button>
@@ -176,9 +196,48 @@
             </div>
 
             <div class="subtabs">
-              <button class="subtab active" data-subfilter="all" type="button">全部 (<span id="subCountAll">0</span>)</button>
-              <button class="subtab" data-subfilter="unread" type="button">未读 (<span id="subCountUnread">0</span>)</button>
-              <button class="subtab" data-subfilter="code" type="button">⚡ 验证码 (<span id="subCountCode">0</span>)</button>
+              <button class="subtab active" data-subfilter="all" type="button">全部 (<span id="subCountAll" class="tabular">0</span>)</button>
+              <button class="subtab" data-subfilter="unread" type="button">未读 (<span id="subCountUnread" class="tabular">0</span>)</button>
+              <button class="subtab" data-subfilter="code" type="button">⚡ 验证码 (<span id="subCountCode" class="tabular">0</span>)</button>
+            </div>
+
+            <!-- 非多选快捷操作条 -->
+            <div id="mailQuickBar" class="mail-quick-bar">
+              <button id="btnEnterBatchMode" class="btn btn-xs" type="button">☑ 批量选择</button>
+              <div class="mail-quick-actions">
+                <button id="btnMarkAllRead" class="btn btn-xs" type="button" title="将当前列表未读邮件全部标为已读">✓ 一键已读 (<span id="quickUnreadCount" class="tabular">0</span>)</button>
+                <button id="btnDeleteAllMails" class="btn btn-xs btn-danger" type="button" title="删除当前列表全部本地缓存邮件">🗑 一键删除</button>
+              </div>
+            </div>
+
+            <!-- 多选批量操作条 -->
+            <div id="mailBatchBar" class="mail-batch-bar hidden">
+              <div class="mail-batch-top">
+                <label class="mail-batch-check-label">
+                  <input id="chkBatchSelectAll" type="checkbox" />
+                  <span id="batchSelectedInfo" class="tabular">已选 0 封</span>
+                </label>
+                <div style="display:flex;align-items:center;gap:4px;">
+                  <button id="btnSelectAllFiltered" class="btn btn-xs hidden" type="button">全选全部</button>
+                  <button id="btnExitBatchMode" class="btn btn-xs" type="button">取消</button>
+                </div>
+              </div>
+              <div class="mail-batch-actions">
+                <button id="btnBatchMarkRead" class="btn btn-xs" type="button" disabled>✓ 标为已读</button>
+                <button id="btnBatchMarkUnread" class="btn btn-xs" type="button" disabled>● 标为未读</button>
+                <button id="btnBatchDelete" class="btn btn-xs btn-danger" type="button" disabled>🗑 删除 (0)</button>
+              </div>
+            </div>
+
+            <!-- 实时同步 / 批量处理进度横幅 -->
+            <div id="mailProgressBanner" class="progress-banner hidden">
+              <div class="progress-banner-head">
+                <span id="progressBannerTitle">处理中...</span>
+                <span id="progressBannerMeta" class="mono tabular">0/0</span>
+              </div>
+              <div class="progress-track">
+                <div id="progressBannerFill" class="progress-fill" style="width:0%;"></div>
+              </div>
             </div>
           </div>
 
@@ -194,12 +253,13 @@
         <div class="manager-toolbar">
           <div>
             <h2 style="margin:0;font-size:15px;font-weight:700;">👥 邮箱账号管理</h2>
-            <p id="managerSubtitle" style="margin:3px 0 0;font-size:11px;color:var(--text-muted);">
+            <p id="managerSubtitle" class="tabular" style="margin:3px 0 0;font-size:11px;color:var(--text-muted);">
               共 0 个邮箱 · 所有邮箱、MAIL_TOKEN 及邮件均持久化于浏览器本地
             </p>
           </div>
 
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+          <div class="manager-controls">
+            <button id="btnRetryPendingManager" class="btn btn-sm" type="button" disabled>🔄 补刷待定/失败 (0)</button>
             <button id="btnCopyFilteredMails" class="btn btn-sm" type="button">📋 复制邮箱 (0)</button>
             <button id="btnSyncSelected" class="btn btn-sm" type="button">⚡ 同步选中</button>
             <button id="btnReapplySelected" class="btn btn-sm btn-warn" type="button">🔄 重申 Token</button>
@@ -213,19 +273,30 @@
             </select>
             <select id="accStatusFilter" class="select" style="width:auto;">
               <option value="all">全部状态</option>
-              <option value="active">正常活跃</option>
-              <option value="empty">空箱 / 已连接</option>
+              <option value="active">正常</option>
+              <option value="pending">待定 / 失败</option>
               <option value="expired">Token 失效</option>
-              <option value="idle">待命</option>
             </select>
           </div>
         </div>
 
         <div class="table-scroll">
-          <table class="data-table">
+          <table class="data-table fixed-table">
+            <colgroup>
+              <col style="width:36px;" />
+              <col style="width:104px;" />
+              <col style="width:21%;" />
+              <col style="width:15%;" />
+              <col style="width:64px;" />
+              <col style="width:98px;" />
+              <col style="width:138px;" />
+              <col style="width:80px;" />
+              <col style="width:98px;" />
+              <col style="width:228px;" />
+            </colgroup>
             <thead>
               <tr>
-                <th style="width:32px;"><input id="chkAllAccounts" type="checkbox" /></th>
+                <th><input id="chkAllAccounts" type="checkbox" /></th>
                 <th>状态</th>
                 <th>邮箱账号</th>
                 <th>上游服务 / CREATE_TOKEN</th>
@@ -239,6 +310,34 @@
             </thead>
             <tbody id="accTableBody"></tbody>
           </table>
+
+          <!-- 手机端账号卡片视图 (<=768px 显示) -->
+          <div id="accCardsContainer" class="mobile-account-cards"></div>
+        </div>
+
+        <!-- 账号列表分页工具栏 -->
+        <div id="accPaginationBar" class="pagination-bar">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span id="accPageSummary" class="tabular">显示 0 - 0 / 共 0 条</span>
+            <label style="display:inline-flex;align-items:center;gap:4px;">
+              <span>每页</span>
+              <select id="accPageSizeSelect" class="select" style="width:auto;padding:3px 6px;">
+                <option value="50" selected>50</option>
+                <option value="100">100</option>
+                <option value="200">200</option>
+                <option value="500">500</option>
+              </select>
+            </label>
+          </div>
+          <div class="pagination-controls">
+            <button id="btnAccPageFirst" class="btn btn-xs" type="button">首页</button>
+            <button id="btnAccPagePrev" class="btn btn-xs" type="button">上一页</button>
+            <span id="accPageIndicator" class="mono tabular" style="padding:0 4px;">1 / 1</span>
+            <button id="btnAccPageNext" class="btn btn-xs" type="button">下一页</button>
+            <button id="btnAccPageLast" class="btn btn-xs" type="button">末页</button>
+            <input id="inputAccPageJump" class="input mono tabular" type="number" min="1" value="1" style="width:52px;padding:3px 6px;text-align:center;" aria-label="跳转页码" />
+            <button id="btnAccPageJump" class="btn btn-xs" type="button">跳转</button>
+          </div>
         </div>
       </section>
     </main>
@@ -441,8 +540,8 @@
             <label class="form-label">导出邮箱范围</label>
             <select id="selectExportScope" class="select">
               <option value="all">全部邮箱</option>
-              <option value="active">仅正常活跃邮箱</option>
-              <option value="empty">仅空箱 / 待同步邮箱</option>
+              <option value="active">仅正常邮箱</option>
+              <option value="pending">仅待定 / 失败邮箱</option>
               <option value="expired">仅 Token 失效邮箱</option>
               <option value="selected">仅列表当前勾选项</option>
             </select>

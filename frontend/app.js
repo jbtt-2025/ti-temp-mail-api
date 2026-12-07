@@ -21,13 +21,26 @@
     accSearch: '',
     accSort: 'created_desc',
     accStatusFilter: 'all',
+    accPage: 1,
+    accPageSize: 50,
     selectedAccountIds: new Set(),
     switcherOpen: false,
     switcherSearch: '',
+    mobileNavOpen: false,
     isPolling: false,
+    pausedByVisibility: false,
     pollTimerId: null,
     retentionTimerId: null,
     runningJobs: 0,
+    syncProgress: null,
+    batchStatus: null,
+    batchTimerId: null,
+    mailSelectionMode: false,
+    selectedEmailUids: new Set(),
+    mailLastClickedIdx: -1,
+    mailDisplayLimit: 50,
+    lastRenderedDisplayKey: null,
+    renderTimerId: null,
     editingAccountId: null,
     parsedImport: { accounts: [], settings: null, errors: [] },
   };
@@ -43,10 +56,30 @@
     }, 3600);
   }
 
-  async function copyText(text, label = '内容') {
+  function flashCopiedButton(btnEl, customLabel) {
+    if (!btnEl) return;
+    if (!btnEl.dataset.origText) {
+      btnEl.dataset.origText = btnEl.textContent;
+    }
+    if (btnEl._copyResetTimer) {
+      clearTimeout(btnEl._copyResetTimer);
+    }
+    const orig = btnEl.dataset.origText.trim();
+    const feedback = customLabel || (orig === '📋' ? '✔' : '✔ 已复制');
+    btnEl.textContent = feedback;
+    btnEl.classList.add('btn-copied');
+    btnEl._copyResetTimer = setTimeout(() => {
+      btnEl.textContent = btnEl.dataset.origText || orig;
+      btnEl.classList.remove('btn-copied');
+      delete btnEl._copyResetTimer;
+    }, 1500);
+  }
+
+  async function copyText(text, label = '内容', btnEl = null) {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(String(text));
+      flashCopiedButton(btnEl);
       showToast(`已复制${label}`, 'ok');
     } catch {
       const ta = document.createElement('textarea');
@@ -55,7 +88,31 @@
       ta.select();
       document.execCommand('copy');
       ta.remove();
+      flashCopiedButton(btnEl);
       showToast(`已复制${label}`, 'ok');
+    }
+  }
+
+  function setMobileNavOpen(open) {
+    state.mobileNavOpen = Boolean(open);
+    const sidebar = el('sidebar');
+    const backdrop = el('mobileDrawerBackdrop');
+    if (sidebar) sidebar.classList.toggle('drawer-open', state.mobileNavOpen);
+    if (backdrop) backdrop.classList.toggle('open', state.mobileNavOpen);
+  }
+
+  function resetMailViewState() {
+    state.mailDisplayLimit = 50;
+    state.mailSelectionMode = false;
+    state.selectedEmailUids.clear();
+    state.mailLastClickedIdx = -1;
+  }
+
+  function pruneSelectedEmails() {
+    if (state.selectedEmailUids.size === 0) return;
+    const valid = new Set(state.emails.map((e) => e.uid));
+    for (const uid of state.selectedEmailUids) {
+      if (!valid.has(uid)) state.selectedEmailUids.delete(uid);
     }
   }
 
@@ -90,20 +147,27 @@
       acc.unread_count = list.filter((m) => !m.is_read).length;
       const withCode = list.find((m) => m.extracted_code);
       acc.latest_code = withCode ? withCode.extracted_code : '';
-      if (acc.status !== 'expired' && acc.status !== 'fetching') {
-        if (list.length > 0) acc.status = 'active';
-        else if (acc.last_checked_at) acc.status = 'empty';
+
+      // Normalize legacy 'empty' -> 'active' (healthy synced mailbox)
+      if (acc.status === 'empty') {
+        acc.status = 'active';
+      }
+      if (acc.status !== 'expired' && acc.status !== 'fetching' && acc.status !== 'error') {
+        if (list.length > 0 || acc.last_checked_at) {
+          acc.status = 'active';
+        }
       }
     }
   }
 
   function statusMeta(status) {
-    switch (status) {
+    const norm = core.normalizeAccountStatus(status);
+    switch (norm) {
       case 'active': return { label: '正常', dot: 'dot-active', badge: 'badge-active' };
-      case 'empty': return { label: '空箱', dot: 'dot-empty', badge: 'badge-empty' };
       case 'expired': return { label: 'Token失效', dot: 'dot-expired', badge: 'badge-expired' };
-      case 'fetching': return { label: '同步中', dot: 'dot-fetching', badge: 'badge-fetching' };
-      default: return { label: '待命', dot: 'dot-idle', badge: 'badge-idle' };
+      case 'fetching': return { label: '同步中...', dot: 'dot-fetching', badge: 'badge-fetching' };
+      case 'error': return { label: '临时失败', dot: 'dot-error', badge: 'badge-error' };
+      default: return { label: '待定', dot: 'dot-idle', badge: 'badge-idle' };
     }
   }
 
@@ -185,10 +249,56 @@
     saveCurrentSettings();
   }
 
+  function scheduleRender() {
+    if (state.renderTimerId) return;
+    state.renderTimerId = setTimeout(() => {
+      state.renderTimerId = null;
+      renderAll();
+    }, 150);
+  }
+
+  function renderMobileLayoutState() {
+    const headerTitle = el('mobileHeaderTitle');
+    if (headerTitle) {
+      if (state.activeFolder === 'accounts') {
+        headerTitle.textContent = '邮箱账号管理';
+      } else if (state.activeFolder === 'code_radar') {
+        headerTitle.textContent = '⚡ 验证码雷达';
+      } else if (state.selectedAccountId) {
+        const acc = state.accounts.find((a) => a.id === state.selectedAccountId);
+        headerTitle.textContent = acc ? acc.mail : '聚合收件箱';
+      } else {
+        headerTitle.textContent = '聚合收件箱';
+      }
+    }
+
+    const wb = el('workbench');
+    if (wb) {
+      const hasAccounts = state.accounts.length > 0;
+      const hasSelectedEmail = Boolean(
+        state.selectedEmailUid && state.emails.some((e) => e.uid === state.selectedEmailUid)
+      );
+      wb.classList.toggle('mobile-reading-email', state.activeFolder !== 'accounts' && hasAccounts && hasSelectedEmail);
+      wb.classList.toggle('mobile-empty-workspace', state.activeFolder !== 'accounts' && !hasAccounts);
+    }
+
+    const runDot = el('mobileMenuRunningDot');
+    if (runDot) {
+      const busy = state.runningJobs > 0 || Boolean(state.syncProgress && state.syncProgress.active);
+      runDot.classList.toggle('hidden', !busy);
+    }
+  }
+
   function renderAll() {
+    if (state.renderTimerId) {
+      clearTimeout(state.renderTimerId);
+      state.renderTimerId = null;
+    }
+    pruneSelectedEmails();
     recomputeAccountAggregates();
     renderStatsAndSidebar();
     renderSwitcher();
+    renderMobileLayoutState();
     if (state.activeFolder === 'accounts') {
       el('viewMailColumns').classList.add('hidden');
       el('viewAccountsFull').classList.remove('hidden');
@@ -207,9 +317,9 @@
     const unreadTotal = state.emails.filter((e) => !e.is_read).length;
     const codeTotal = state.emails.filter((e) => Boolean(e.extracted_code)).length;
 
-    const activeCount = state.accounts.filter((a) => a.status === 'active').length;
-    const expiredCount = state.accounts.filter((a) => a.status === 'expired').length;
-    const emptyCount = state.accounts.filter((a) => a.status === 'empty' || a.status === 'idle').length;
+    const activeCount = state.accounts.filter((a) => core.isHealthyAccount(a)).length;
+    const expiredCount = state.accounts.filter((a) => core.normalizeAccountStatus(a) === 'expired').length;
+    const pendingCount = state.accounts.filter((a) => core.isRetryableAccount(a)).length;
 
     el('statTotalAccounts').textContent = String(totalAcc);
     el('statTotalEmails').textContent = String(totalEmails);
@@ -227,23 +337,43 @@
 
     el('tileActiveCount').textContent = String(activeCount);
     el('tileExpiredCount').textContent = String(expiredCount);
-    el('tileEmptyCount').textContent = String(emptyCount);
+    el('tilePendingCount').textContent = String(pendingCount);
     el('tileStorageKind').textContent = state.db.usingFallback ? 'Memory' : 'IndexedDB';
 
     const jobsEl = el('runningJobsLabel');
-    jobsEl.textContent = `${state.runningJobs} 运行中`;
-    jobsEl.classList.toggle('hidden', state.runningJobs === 0);
+    if (state.syncProgress && state.syncProgress.active) {
+      jobsEl.textContent = `同步 ${state.syncProgress.completed}/${state.syncProgress.total}`;
+      jobsEl.className = 'badge badge-blue tabular';
+    } else if (state.runningJobs > 0) {
+      jobsEl.textContent = `${state.runningJobs} 同步中`;
+      jobsEl.className = 'badge badge-blue tabular';
+    } else if (state.isPolling && state.pausedByVisibility) {
+      jobsEl.textContent = '省流待机';
+      jobsEl.className = 'badge badge-standby tabular';
+    } else {
+      jobsEl.className = 'badge badge-blue tabular hidden';
+    }
 
     document.querySelectorAll('.nav-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.folder === state.activeFolder);
     });
 
-    el('btnReapplyAllExpired').disabled = expiredCount === 0 || state.runningJobs > 0;
+    const isSyncBusy = state.runningJobs > 0 || Boolean(state.syncProgress && state.syncProgress.active);
+    el('btnReapplyAllExpired').disabled = expiredCount === 0 || isSyncBusy;
     el('btnPurgeExpired').disabled = expiredCount === 0;
-    el('btnSyncAll').disabled = totalAcc === 0;
-    el('btnSyncAll').textContent = state.runningJobs > 0
-      ? `⏳ 同步中 (${state.runningJobs})...`
-      : '⚡ 一键同步所有';
+    el('btnSyncAll').disabled = totalAcc === 0 || isSyncBusy;
+    el('btnSyncAll').textContent = state.syncProgress && state.syncProgress.active
+      ? `⏳ 同步中 (${state.syncProgress.completed}/${state.syncProgress.total})...`
+      : state.runningJobs > 0
+        ? `⏳ 同步中 (${state.runningJobs})...`
+        : '⚡ 一键同步所有';
+
+    const retryNavBtn = el('btnRetryPendingNav');
+    if (retryNavBtn) {
+      retryNavBtn.textContent = `🔄 补刷待定/失败 (${pendingCount})`;
+      retryNavBtn.disabled = pendingCount === 0 || isSyncBusy;
+      retryNavBtn.classList.toggle('btn-warn', pendingCount > 0);
+    }
 
     el('btnTogglePolling').classList.toggle('on', state.isPolling);
     el('rangeConcurrency').value = String(state.settings.concurrency || 3);
@@ -363,6 +493,40 @@
     return { list, counts };
   }
 
+  function renderMailProgressBanner() {
+    const banner = el('mailProgressBanner');
+    if (!banner) return;
+    const titleEl = el('progressBannerTitle');
+    const metaEl = el('progressBannerMeta');
+    const fillEl = el('progressBannerFill');
+
+    if (state.batchStatus) {
+      const b = state.batchStatus;
+      banner.classList.remove('hidden');
+      banner.classList.toggle('danger', b.action === 'delete');
+      titleEl.textContent = b.label;
+      metaEl.textContent = `${b.processed}/${b.total} · ${b.elapsedSec}s`;
+      const pct = b.total > 0 ? Math.min(100, Math.round((b.processed / b.total) * 100)) : 0;
+      fillEl.classList.toggle('indeterminate', b.total === 0);
+      fillEl.style.width = `${pct}%`;
+      return;
+    }
+
+    if (state.syncProgress && state.syncProgress.active) {
+      const s = state.syncProgress;
+      banner.classList.remove('hidden', 'danger');
+      titleEl.textContent = `⚡ ${s.label}...`;
+      metaEl.textContent = `${s.completed}/${s.total}`;
+      const pct = s.total > 0 ? Math.min(100, Math.round((s.completed / s.total) * 100)) : 0;
+      fillEl.classList.toggle('indeterminate', s.total === 0);
+      fillEl.style.width = `${pct}%`;
+      return;
+    }
+
+    banner.classList.add('hidden');
+    banner.classList.remove('danger');
+  }
+
   function renderMailList() {
     const { list, counts } = getFilteredEmails();
     el('subCountAll').textContent = String(counts.all);
@@ -373,7 +537,56 @@
       btn.classList.toggle('active', btn.dataset.subfilter === state.subFilter);
     });
 
+    const displayed = list.slice(0, state.mailDisplayLimit);
+    const busyBatch = Boolean(state.batchStatus);
+
+    // Quick action bar vs Batch selection bar
+    const quickBar = el('mailQuickBar');
+    const batchBar = el('mailBatchBar');
+    if (quickBar) quickBar.classList.toggle('hidden', state.mailSelectionMode);
+    if (batchBar) batchBar.classList.toggle('hidden', !state.mailSelectionMode);
+
+    const curUnread = list.filter((m) => !m.is_read).length;
+    const quickUnreadEl = el('quickUnreadCount');
+    if (quickUnreadEl) quickUnreadEl.textContent = String(curUnread);
+    if (el('btnMarkAllRead')) el('btnMarkAllRead').disabled = curUnread === 0 || busyBatch;
+    if (el('btnDeleteAllMails')) el('btnDeleteAllMails').disabled = list.length === 0 || busyBatch;
+    if (el('btnEnterBatchMode')) el('btnEnterBatchMode').disabled = list.length === 0 || busyBatch;
+
+    if (state.mailSelectionMode) {
+      const filteredSet = new Set(list.map((m) => m.uid));
+      let selectedInFiltered = 0;
+      for (const uid of state.selectedEmailUids) {
+        if (filteredSet.has(uid)) selectedInFiltered++;
+      }
+      const selectedInDisplayed = displayed.filter((m) => state.selectedEmailUids.has(m.uid)).length;
+
+      const chkAll = el('chkBatchSelectAll');
+      if (chkAll) {
+        chkAll.checked = displayed.length > 0 && selectedInDisplayed === displayed.length;
+        chkAll.indeterminate = selectedInDisplayed > 0 && selectedInDisplayed < displayed.length;
+      }
+      const infoEl = el('batchSelectedInfo');
+      if (infoEl) infoEl.textContent = `已选 ${selectedInFiltered} / ${list.length} 封`;
+
+      const selectAllBtn = el('btnSelectAllFiltered');
+      if (selectAllBtn) {
+        const showSelectAll = list.length > displayed.length && selectedInFiltered < list.length;
+        selectAllBtn.classList.toggle('hidden', !showSelectAll);
+        selectAllBtn.textContent = `全选全部 (${list.length})`;
+      }
+
+      el('btnBatchMarkRead').disabled = selectedInFiltered === 0 || busyBatch;
+      el('btnBatchMarkUnread').disabled = selectedInFiltered === 0 || busyBatch;
+      el('btnBatchDelete').disabled = selectedInFiltered === 0 || busyBatch;
+      el('btnBatchDelete').textContent = `🗑 删除 (${selectedInFiltered})`;
+    }
+
+    renderMailProgressBanner();
+
     const container = el('mailListContainer');
+    container.classList.toggle('selection-mode', state.mailSelectionMode);
+
     if (list.length === 0) {
       const selectedAcc = state.accounts.find((a) => a.id === state.selectedAccountId);
       container.innerHTML = `
@@ -394,23 +607,27 @@
       return;
     }
 
-    container.innerHTML = list.map((m) => {
+    const cardsHtml = displayed.map((m, idx) => {
       const isSelected = state.selectedEmailUid === m.uid;
+      const isBatchChecked = state.selectedEmailUids.has(m.uid);
       return `
-        <div class="mail-card ${isSelected ? 'selected' : ''} ${!m.is_read ? 'unread' : ''}" data-select-email="${core.escapeHtml(m.uid)}">
+        <div class="mail-card ${isSelected ? 'selected' : ''} ${isBatchChecked ? 'batch-checked' : ''} ${!m.is_read ? 'unread' : ''}" data-select-email="${core.escapeHtml(m.uid)}" data-mail-idx="${idx}">
           <div class="mail-card-top">
             <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+              <label class="mail-card-check-wrap" data-mail-chk-wrap="${core.escapeHtml(m.uid)}" title="勾选邮件（支持 Shift 连选）">
+                <input type="checkbox" class="mail-card-chk" data-mail-chk="${core.escapeHtml(m.uid)}" data-mail-idx="${idx}" ${isBatchChecked ? 'checked' : ''} />
+              </label>
               ${!m.is_read ? '<span class="dot dot-all" title="未读"></span>' : ''}
               <span class="mail-card-sender">${core.escapeHtml(m.from || '(未知发件人)')}</span>
             </div>
-            <span class="mail-card-time">${core.escapeHtml(core.formatRelativeTime(m.received_at))}</span>
+            <span class="mail-card-time tabular">${core.escapeHtml(core.formatRelativeTime(m.received_at))}</span>
           </div>
           <div class="mail-card-subject">${core.escapeHtml(m.subject || '(无主题)')}</div>
           <div class="mail-card-preview">${core.escapeHtml(m.body_preview || '(无正文内容)')}</div>
           <div class="mail-card-meta">
             <span class="mail-target-pill mono" title="${core.escapeHtml(m.mailbox)}">${core.escapeHtml(m.mailbox)}</span>
             ${m.extracted_code ? `
-              <button class="badge badge-blue mono" style="border:0;" data-copy-code="${core.escapeHtml(m.extracted_code)}" title="点击一键复制验证码" type="button">
+              <button class="badge badge-blue mono btn-copy-code" style="border:0;" data-copy-code="${core.escapeHtml(m.extracted_code)}" title="点击一键复制验证码" type="button">
                 ⚡ ${core.escapeHtml(m.extracted_code)}
               </button>
             ` : ''}
@@ -418,15 +635,33 @@
         </div>
       `;
     }).join('');
+
+    const remaining = list.length - displayed.length;
+    const loadMoreHtml = remaining > 0
+      ? `
+        <div class="mail-load-more">
+          <button id="btnLoadMoreMails" class="btn btn-sm" type="button" style="width:100%;">
+            加载更多（剩余 ${remaining} 封，共 ${list.length} 封）
+          </button>
+        </div>
+      `
+      : '';
+
+    container.innerHTML = cardsHtml + loadMoreHtml;
   }
 
-  function renderMailDisplay() {
+  function renderMailDisplay({ force = false } = {}) {
     const container = el('mailDisplayContainer');
     const selectedAcc = state.accounts.find((a) => a.id === state.selectedAccountId) || null;
     const email = state.emails.find((e) => e.uid === state.selectedEmailUid) || null;
 
     if (state.accounts.length === 0) {
       const domains = core.parseDomainsInput(state.settings.domainsRaw);
+      const displayKey = `welcome:${core.normalizeUpstreamUrl(state.settings.upstreamUrl)}:${state.settings.domainStrategy}:${state.settings.domainsRaw}:${state.settings.mailMode}`;
+      if (!force && state.lastRenderedDisplayKey === displayKey && container.childElementCount > 0) {
+        return;
+      }
+      state.lastRenderedDisplayKey = displayKey;
       container.innerHTML = `
         <div class="empty-state">
           <div class="welcome-card">
@@ -448,7 +683,46 @@
     }
 
     const emailAcc = email ? state.accounts.find((a) => a.id === email.account_id) : selectedAcc;
-    const expiredBanner = emailAcc && emailAcc.status === 'expired'
+    const accKey = emailAcc ? `${emailAcc.id}:${core.normalizeAccountStatus(emailAcc)}:${emailAcc.dead_reason || ''}` : 'none';
+
+    if (!email) {
+      const displayKey = `empty:${accKey}`;
+      if (!force && state.lastRenderedDisplayKey === displayKey && container.childElementCount > 0) {
+        return;
+      }
+      state.lastRenderedDisplayKey = displayKey;
+      const expiredBanner = emailAcc && core.normalizeAccountStatus(emailAcc) === 'expired'
+        ? `
+          <div class="alert-expired">
+            <div style="font-size:12px;">
+              <b>⚠️ ${core.escapeHtml(emailAcc.mail)}</b> 的 MAIL_TOKEN 已失效 (${core.escapeHtml(emailAcc.dead_reason || '401 Unauthorized')})
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-sm btn-warn" data-reapply-acc="${core.escapeHtml(emailAcc.id)}" type="button">🔄 重新申请 Token</button>
+              <button class="btn btn-sm" data-edit-acc="${core.escapeHtml(emailAcc.id)}" type="button">✏️ 编辑上游/TOKEN</button>
+            </div>
+          </div>
+        `
+        : '';
+
+      container.innerHTML = `
+        ${expiredBanner}
+        <div class="empty-state">
+          <div style="font-size:42px;opacity:0.4;margin-bottom:10px;">✉️</div>
+          <div style="font-size:13px;">在左侧列表选择一封邮件，即可在安全沙箱中查看正文与验证码</div>
+        </div>
+      `;
+      return;
+    }
+
+    // Protect active reading iframe from redundant reload during background sync
+    const displayKey = `mail:${email.uid}:${state.mailView}:${email.is_read ? 1 : 0}:${accKey}:${email.extracted_code || ''}`;
+    if (!force && state.lastRenderedDisplayKey === displayKey && container.childElementCount > 0) {
+      return;
+    }
+    state.lastRenderedDisplayKey = displayKey;
+
+    const expiredBanner = emailAcc && core.normalizeAccountStatus(emailAcc) === 'expired'
       ? `
         <div class="alert-expired">
           <div style="font-size:12px;">
@@ -461,17 +735,6 @@
         </div>
       `
       : '';
-
-    if (!email) {
-      container.innerHTML = `
-        ${expiredBanner}
-        <div class="empty-state">
-          <div style="font-size:42px;opacity:0.4;margin-bottom:10px;">✉️</div>
-          <div style="font-size:13px;">在左侧列表选择一封邮件，即可在安全沙箱中查看正文与验证码</div>
-        </div>
-      `;
-      return;
-    }
 
     const rawHtml = email.body_html || `<pre style="white-space:pre-wrap;font-family:sans-serif;">${core.escapeHtml(email.body_preview || '')}</pre>`;
     const sanitized = core.sanitizeEmailHtml(rawHtml);
@@ -487,6 +750,15 @@
     }
 
     container.innerHTML = `
+      <div class="mobile-detail-bar">
+        <button class="btn btn-sm" data-mobile-back="1" type="button">← 返回列表</button>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-sm" data-toggle-read="${core.escapeHtml(email.uid)}" type="button">
+            ${email.is_read ? '标未读' : '标已读'}
+          </button>
+          <button class="btn btn-sm btn-danger" data-delete-email="${core.escapeHtml(email.uid)}" type="button">删除</button>
+        </div>
+      </div>
       ${expiredBanner}
       <div class="display-header">
         <div class="display-title-row">
@@ -505,16 +777,16 @@
             <span>·</span>
             <span>收件邮箱：<span class="mono" style="color:var(--text-primary);">${core.escapeHtml(email.mailbox)}</span></span>
           </div>
-          <div class="mono">${core.escapeHtml(core.formatDateTime(email.received_at))}</div>
+          <div class="mono tabular">${core.escapeHtml(core.formatDateTime(email.received_at))}</div>
         </div>
 
         ${email.extracted_code ? `
           <div class="code-card">
-            <div style="display:flex;align-items:center;gap:12px;">
+            <div style="display:flex;align-items:center;gap:12px;min-width:0;flex-wrap:wrap;">
               <span style="font-size:12px;font-weight:600;color:var(--text-blue);">⚡ 提取到验证码:</span>
-              <span class="code-value mono">${core.escapeHtml(email.extracted_code)}</span>
+              <span class="code-value mono tabular">${core.escapeHtml(email.extracted_code)}</span>
             </div>
-            <button class="btn btn-primary btn-sm" data-copy-code="${core.escapeHtml(email.extracted_code)}" type="button">一键复制</button>
+            <button class="btn btn-primary btn-sm btn-copy-code" data-copy-code="${core.escapeHtml(email.extracted_code)}" type="button">一键复制</button>
           </div>
         ` : ''}
 
@@ -537,7 +809,9 @@
   function getFilteredSortedAccounts() {
     const q = state.accSearch.trim().toLowerCase();
     let list = state.accounts.filter((acc) => {
-      if (state.accStatusFilter !== 'all' && acc.status !== state.accStatusFilter) return false;
+      if (state.accStatusFilter === 'active' && !core.isHealthyAccount(acc)) return false;
+      if (state.accStatusFilter === 'pending' && !core.isRetryableAccount(acc)) return false;
+      if (state.accStatusFilter === 'expired' && core.normalizeAccountStatus(acc) !== 'expired') return false;
       if (!q) return true;
       return (
         acc.mail.toLowerCase().includes(q) ||
@@ -561,15 +835,43 @@
 
   function renderAccountManager() {
     const list = getFilteredSortedAccounts();
+    const paged = core.paginateList(list, state.accPage, state.accPageSize);
+    state.accPage = paged.page;
+
+    const pendingCount = state.accounts.filter((a) => core.isRetryableAccount(a)).length;
+    const isSyncBusy = state.runningJobs > 0 || Boolean(state.syncProgress && state.syncProgress.active);
+
     el('managerSubtitle').textContent = `共 ${state.accounts.length} 个邮箱 · 当前筛选 ${list.length} 个 · 已勾选 ${state.selectedAccountIds.size} 个`;
     el('btnCopyFilteredMails').textContent = `📋 复制邮箱 (${list.length})`;
     el('btnCopyFilteredMails').disabled = list.length === 0;
 
-    const allChecked = list.length > 0 && list.every((a) => state.selectedAccountIds.has(a.id));
-    el('chkAllAccounts').checked = allChecked;
+    const retryMgrBtn = el('btnRetryPendingManager');
+    if (retryMgrBtn) {
+      retryMgrBtn.textContent = `🔄 补刷待定/失败 (${pendingCount})`;
+      retryMgrBtn.disabled = pendingCount === 0 || isSyncBusy;
+      retryMgrBtn.classList.toggle('btn-warn', pendingCount > 0);
+    }
+
+    const pageCheckedCount = paged.items.filter((a) => state.selectedAccountIds.has(a.id)).length;
+    const chkAll = el('chkAllAccounts');
+    chkAll.checked = paged.items.length > 0 && pageCheckedCount === paged.items.length;
+    chkAll.indeterminate = pageCheckedCount > 0 && pageCheckedCount < paged.items.length;
+
+    // Render pagination bar
+    el('accPageSummary').textContent = `显示 ${paged.start} - ${paged.end} / 共 ${paged.total} 条`;
+    el('accPageIndicator').textContent = `${paged.page} / ${paged.totalPages}`;
+    el('accPageSizeSelect').value = String(paged.pageSize);
+    el('inputAccPageJump').max = String(paged.totalPages);
+    el('inputAccPageJump').value = String(paged.page);
+    el('btnAccPageFirst').disabled = paged.page <= 1;
+    el('btnAccPagePrev').disabled = paged.page <= 1;
+    el('btnAccPageNext').disabled = paged.page >= paged.totalPages;
+    el('btnAccPageLast').disabled = paged.page >= paged.totalPages;
 
     const tbody = el('accTableBody');
-    if (list.length === 0) {
+    const cardsBox = el('accCardsContainer');
+
+    if (paged.items.length === 0) {
       tbody.innerHTML = `
         <tr>
           <td colspan="10" style="text-align:center;padding:42px;color:var(--text-muted);">
@@ -577,49 +879,62 @@
           </td>
         </tr>
       `;
+      if (cardsBox) {
+        cardsBox.innerHTML = `
+          <div class="empty-state" style="padding:36px 16px;">
+            <div style="font-size:28px;margin-bottom:8px;">📭</div>
+            <div style="font-size:12px;">暂无符合条件的邮箱，可点击「+ 申请邮箱」或打开左侧抽屉导入</div>
+          </div>
+        `;
+      }
       return;
     }
 
-    tbody.innerHTML = list.map((acc) => {
+    tbody.innerHTML = paged.items.map((acc) => {
       const meta = statusMeta(acc.status);
+      const normStatus = core.normalizeAccountStatus(acc);
       const checked = state.selectedAccountIds.has(acc.id);
       const tagsHtml = (acc.tags || [])
         .map((t) => `<span class="tag-pill">${core.escapeHtml(t)}</span>`)
         .join(' ');
       const upstreamShort = acc.upstream.replace(/^https?:\/\//i, '');
+      const reasonColor = normStatus === 'error' ? 'var(--text-amber)' : 'var(--text-rose)';
+      const syncTitle = acc.last_checked_at ? core.formatDateTime(acc.last_checked_at) : '尚未同步';
       return `
         <tr>
           <td><input type="checkbox" class="acc-chk" data-acc-chk="${core.escapeHtml(acc.id)}" ${checked ? 'checked' : ''} /></td>
           <td>
-            <span class="badge ${meta.badge}" title="${core.escapeHtml(acc.dead_reason || '')}">
+            <span class="badge badge-status ${meta.badge}" title="${core.escapeHtml(acc.dead_reason || meta.label)}">
               <span class="dot ${meta.dot}"></span>
               ${core.escapeHtml(meta.label)}
             </span>
           </td>
           <td>
-            <div style="display:flex;align-items:center;gap:6px;">
-              <button class="mono" style="border:0;background:transparent;padding:0;color:var(--text-primary);font-weight:600;" data-open-acc-inbox="${core.escapeHtml(acc.id)}" type="button" title="点击打开此邮箱收件箱">
+            <div class="cell-line">
+              <button class="mono cell-truncate" style="border:0;background:transparent;padding:0;color:var(--text-primary);font-weight:600;text-align:left;" data-open-acc-inbox="${core.escapeHtml(acc.id)}" type="button" title="${core.escapeHtml(acc.mail)}（点击打开收件箱）">
                 ${core.escapeHtml(acc.mail)}
               </button>
-              <button class="btn btn-xs" data-copy-text="${core.escapeHtml(acc.mail)}" data-copy-label="邮箱" type="button" title="复制邮箱">📋</button>
-              ${acc.unread_count ? `<span class="badge badge-blue">${acc.unread_count}</span>` : ''}
+              <button class="btn btn-xs" style="min-width:26px;justify-content:center;flex-shrink:0;" data-copy-text="${core.escapeHtml(acc.mail)}" data-copy-label="邮箱" type="button" title="复制邮箱">📋</button>
+              ${acc.unread_count ? `<span class="badge badge-blue tabular" style="flex-shrink:0;">${acc.unread_count}</span>` : ''}
             </div>
-            ${acc.dead_reason ? `<div style="font-size:10px;color:var(--text-rose);margin-top:2px;">${core.escapeHtml(acc.dead_reason)}</div>` : ''}
+            ${acc.dead_reason ? `<div class="cell-truncate" style="font-size:10px;color:${reasonColor};margin-top:2px;" title="${core.escapeHtml(acc.dead_reason)}">${core.escapeHtml(acc.dead_reason)}</div>` : ''}
           </td>
           <td>
-            <div class="mono" style="font-size:11px;">${core.escapeHtml(upstreamShort)}</div>
+            <div class="mono cell-truncate" style="font-size:11px;" title="${core.escapeHtml(acc.upstream)}">${core.escapeHtml(upstreamShort)}</div>
             <div style="font-size:10px;color:var(--text-muted);">CREATE_TOKEN: ${acc.token ? '已配置' : '空'}</div>
           </td>
           <td>${acc.mode === 'subdomain' ? '子域名' : '主域名'}</td>
           <td>
-            ${acc.latest_code ? `
-              <button class="badge badge-blue mono" style="border:0;" data-copy-code="${core.escapeHtml(acc.latest_code)}" type="button">
-                ⚡ ${core.escapeHtml(acc.latest_code)} 📋
-              </button>
-            ` : '<span style="color:var(--text-muted);">-</span>'}
+            <div class="cell-line">
+              ${acc.latest_code ? `
+                <button class="badge badge-blue mono btn-copy-code" style="border:0;" data-copy-code="${core.escapeHtml(acc.latest_code)}" type="button" title="点击复制验证码">
+                  ⚡ ${core.escapeHtml(acc.latest_code)}
+                </button>
+              ` : '<span style="color:var(--text-muted);">-</span>'}
+            </div>
           </td>
-          <td class="mono" style="font-size:11px;color:var(--text-muted);white-space:nowrap;">${core.escapeHtml(core.formatDateTime(acc.created_at))}</td>
-          <td class="mono" style="font-size:11px;color:var(--text-muted);white-space:nowrap;">${acc.last_checked_at ? core.escapeHtml(core.formatDateTime(acc.last_checked_at)) : '未同步'}</td>
+          <td class="mono tabular" style="font-size:11px;color:var(--text-muted);white-space:nowrap;">${core.escapeHtml(core.formatDateTime(acc.created_at))}</td>
+          <td class="mono tabular" style="font-size:11px;color:var(--text-muted);white-space:nowrap;" title="${core.escapeHtml(syncTitle)}">${core.escapeHtml(core.formatTime24(acc.last_checked_at))}</td>
           <td>
             <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
               ${tagsHtml}
@@ -630,14 +945,75 @@
             <div style="display:inline-flex;gap:4px;">
               <button class="btn btn-xs" data-open-acc-inbox="${core.escapeHtml(acc.id)}" type="button">收件箱</button>
               <button class="btn btn-xs" data-sync-acc="${core.escapeHtml(acc.id)}" type="button">同步</button>
-              <button class="btn btn-xs" data-copy-text="${core.escapeHtml(acc.mail_token)}" data-copy-label="MAIL_TOKEN" type="button">复制Token</button>
-              <button class="btn btn-xs ${acc.status === 'expired' ? 'btn-warn' : ''}" data-reapply-acc="${core.escapeHtml(acc.id)}" type="button" title="当 MAIL_TOKEN 失效时重新向该上游申请新 Token">重申Token</button>
-              <button class="btn btn-xs btn-danger" data-delete-acc="${core.escapeHtml(acc.id)}" type="button">删除</button>
+              <button class="btn btn-xs btn-copy-fixed" data-copy-text="${core.escapeHtml(acc.mail_token)}" data-copy-label="MAIL_TOKEN" type="button" title="复制 MAIL_TOKEN">Token</button>
+              <button class="btn btn-xs ${normStatus === 'expired' ? 'btn-warn' : ''}" data-reapply-acc="${core.escapeHtml(acc.id)}" type="button" title="当 MAIL_TOKEN 失效时重新向该上游申请新 Token">重申</button>
+              <button class="btn btn-xs btn-danger" data-delete-acc="${core.escapeHtml(acc.id)}" type="button">删</button>
             </div>
           </td>
         </tr>
       `;
     }).join('');
+
+    if (cardsBox) {
+      cardsBox.innerHTML = paged.items.map((acc) => {
+        const meta = statusMeta(acc.status);
+        const normStatus = core.normalizeAccountStatus(acc);
+        const checked = state.selectedAccountIds.has(acc.id);
+        const tagsHtml = (acc.tags || [])
+          .map((t) => `<span class="tag-pill">${core.escapeHtml(t)}</span>`)
+          .join('');
+        const upstreamShort = acc.upstream.replace(/^https?:\/\//i, '');
+        const reasonColor = normStatus === 'error' ? 'var(--text-amber)' : 'var(--text-rose)';
+        return `
+          <div class="acc-card ${checked ? 'selected' : ''}">
+            <div class="acc-card-row">
+              <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
+                <input type="checkbox" class="acc-chk" data-acc-chk="${core.escapeHtml(acc.id)}" ${checked ? 'checked' : ''} />
+                <button class="mono cell-truncate" style="border:0;background:transparent;padding:0;color:var(--text-primary);font-weight:600;text-align:left;font-size:12px;" data-open-acc-inbox="${core.escapeHtml(acc.id)}" type="button">
+                  ${core.escapeHtml(acc.mail)}
+                </button>
+                <button class="btn btn-xs" style="min-width:26px;justify-content:center;flex-shrink:0;" data-copy-text="${core.escapeHtml(acc.mail)}" data-copy-label="邮箱" type="button" title="复制邮箱">📋</button>
+              </div>
+              <span class="badge badge-status ${meta.badge}">
+                <span class="dot ${meta.dot}"></span>
+                ${core.escapeHtml(meta.label)}
+              </span>
+            </div>
+
+            <div class="acc-card-meta">
+              <span class="mono cell-truncate" style="max-width:160px;">🌐 ${core.escapeHtml(upstreamShort)}</span>
+              <span>· ${acc.mode === 'subdomain' ? '子域名' : '主域名'}</span>
+              <span class="mono tabular">· 同步 ${core.escapeHtml(core.formatTime24(acc.last_checked_at))}</span>
+              ${acc.unread_count ? `<span class="badge badge-blue tabular">${acc.unread_count} 未读</span>` : ''}
+              ${acc.latest_code ? `
+                <button class="badge badge-blue mono btn-copy-code" style="border:0;" data-copy-code="${core.escapeHtml(acc.latest_code)}" type="button">
+                  ⚡ ${core.escapeHtml(acc.latest_code)}
+                </button>
+              ` : ''}
+            </div>
+
+            ${acc.dead_reason ? `<div style="font-size:11px;color:${reasonColor};word-break:break-word;">${core.escapeHtml(acc.dead_reason)}</div>` : ''}
+
+            <div class="acc-card-row">
+              <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0;">
+                ${tagsHtml || '<span style="font-size:11px;color:var(--text-muted);">无标签</span>'}
+              </div>
+              <div style="display:flex;gap:4px;flex-shrink:0;">
+                <button class="btn btn-xs btn-copy-fixed" data-copy-text="${core.escapeHtml(acc.mail_token)}" data-copy-label="MAIL_TOKEN" type="button">🔑 Token</button>
+                <button class="btn btn-xs" data-edit-acc="${core.escapeHtml(acc.id)}" type="button">✏️ 编辑</button>
+              </div>
+            </div>
+
+            <div class="acc-card-actions">
+              <button class="btn btn-xs" data-open-acc-inbox="${core.escapeHtml(acc.id)}" type="button">📥 收件箱</button>
+              <button class="btn btn-xs" data-sync-acc="${core.escapeHtml(acc.id)}" type="button">⚡ 同步</button>
+              <button class="btn btn-xs ${normStatus === 'expired' ? 'btn-warn' : ''}" data-reapply-acc="${core.escapeHtml(acc.id)}" type="button">🔄 重申</button>
+              <button class="btn btn-xs btn-danger" data-delete-acc="${core.escapeHtml(acc.id)}" type="button">🗑 删除</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
   }
 
   // Concurrency helper
@@ -653,21 +1029,29 @@
     await Promise.all(runners);
   }
 
-  async function syncOneAccount(accountId, { silent = false } = {}) {
+  async function syncOneAccount(accountId, { silent = false, deferRender = false } = {}) {
     const acc = state.accounts.find((a) => a.id === accountId);
-    if (!acc) return;
+    if (!acc) return { outcome: 'missing', added: 0 };
 
     if (!acc.mail_token) {
       acc.status = 'expired';
-      acc.dead_reason = '缺少 MAIL_TOKEN，请点击「重申Token」';
+      acc.dead_reason = '缺少 MAIL_TOKEN，请点击「重申」';
       await state.db.putAccount(acc);
-      renderAll();
-      return;
+      if (deferRender) scheduleRender();
+      else renderAll();
+      return { outcome: 'expired', added: 0 };
     }
 
     acc.status = 'fetching';
     state.runningJobs++;
-    renderStatsAndSidebar();
+    if (deferRender) scheduleRender();
+    else {
+      renderStatsAndSidebar();
+      renderMobileLayoutState();
+    }
+
+    let outcome = 'active';
+    let added = 0;
 
     try {
       const data = await api.listMessages({ upstreamUrl: acc.upstream, mailToken: acc.mail_token });
@@ -717,14 +1101,15 @@
       }
 
       if (toSave.length > 0) {
+        added = toSave.length;
         await state.db.putEmailsBulk(toSave);
         const byUid = new Map(state.emails.map((e) => [e.uid, e]));
         toSave.forEach((e) => byUid.set(e.uid, e));
         state.emails = Array.from(byUid.values());
       }
 
-      const accEmails = state.emails.filter((e) => e.account_id === acc.id);
-      acc.status = accEmails.length > 0 ? 'active' : 'empty';
+      // Healthy synced mailbox (even with 0 emails) merges into 'active'
+      acc.status = 'active';
       acc.dead_reason = '';
       acc.last_checked_at = Date.now();
       await state.db.putAccount(acc);
@@ -735,28 +1120,214 @@
     } catch (err) {
       acc.last_checked_at = Date.now();
       if (err instanceof api.ApiError && err.status === 401) {
+        outcome = 'expired';
         acc.status = 'expired';
         acc.dead_reason = '401 MAIL_TOKEN 已失效或已过期';
-        if (!silent) showToast(`${acc.mail} Token 已失效，可点击「重申Token」`, 'warn');
+        if (!silent) showToast(`${acc.mail} Token 已失效，可点击「重申」`, 'warn');
       } else {
-        // Preserve previous non-fetching status on transient network failure
-        const hasMail = state.emails.some((e) => e.account_id === acc.id);
-        acc.status = hasMail ? 'active' : 'idle';
-        acc.dead_reason = err && err.message ? err.message : '同步失败';
+        outcome = 'error';
+        acc.status = 'error';
+        acc.dead_reason = err && err.message ? err.message : '网络请求失败，可稍后补刷';
         if (!silent) showToast(`同步 ${acc.mail} 失败: ${acc.dead_reason}`, 'err');
       }
       await state.db.putAccount(acc);
     } finally {
       state.runningJobs = Math.max(0, state.runningJobs - 1);
+      if (deferRender) scheduleRender();
+      else renderAll();
+    }
+    return { outcome, added };
+  }
+
+  async function syncManyAccounts(accountList, { silent = true, autoRetryErrors = true, label = '正在同步邮箱' } = {}) {
+    const targets = (accountList || []).filter((a) => a && a.status !== 'fetching');
+    if (targets.length === 0) return { ok: 0, expired: 0, error: 0, added: 0 };
+
+    state.syncProgress = {
+      active: true,
+      completed: 0,
+      total: targets.length,
+      label,
+      startedAt: Date.now(),
+    };
+    scheduleRender();
+
+    const failedIds = [];
+    let ok = 0;
+    let expired = 0;
+    let error = 0;
+    let added = 0;
+
+    try {
+      await runWithConcurrency(targets, state.settings.concurrency || 3, async (acc) => {
+        const res = await syncOneAccount(acc.id, { silent, deferRender: true });
+        if (res.outcome === 'active') ok++;
+        else if (res.outcome === 'expired') expired++;
+        else if (res.outcome === 'error') {
+          error++;
+          failedIds.push(acc.id);
+        }
+        added += res.added || 0;
+        if (state.syncProgress) {
+          state.syncProgress.completed++;
+          scheduleRender();
+        }
+      });
+
+      // Bounded 1-shot delayed retry for transient network / 5xx errors
+      if (autoRetryErrors && failedIds.length > 0 && !document.hidden) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const retryTargets = failedIds
+          .map((id) => state.accounts.find((a) => a.id === id))
+          .filter((a) => a && core.normalizeAccountStatus(a) === 'error');
+        if (retryTargets.length > 0) {
+          state.syncProgress = {
+            active: true,
+            completed: 0,
+            total: retryTargets.length,
+            label: '自动补刷临时失败邮箱',
+            startedAt: Date.now(),
+          };
+          scheduleRender();
+
+          const retryConcurrency = Math.min(2, Number(state.settings.concurrency) || 2);
+          await runWithConcurrency(retryTargets, retryConcurrency, async (acc) => {
+            const res = await syncOneAccount(acc.id, { silent: true, deferRender: true });
+            if (res.outcome === 'active') {
+              ok++;
+              error = Math.max(0, error - 1);
+            } else if (res.outcome === 'expired') {
+              expired++;
+              error = Math.max(0, error - 1);
+            }
+            added += res.added || 0;
+            if (state.syncProgress) {
+              state.syncProgress.completed++;
+              scheduleRender();
+            }
+          });
+        }
+      }
+    } finally {
+      state.syncProgress = null;
+      renderAll();
+    }
+
+    return { ok, expired, error, added };
+  }
+
+  async function retryPendingAccounts() {
+    const targets = state.accounts.filter((a) => core.isRetryableAccount(a));
+    if (targets.length === 0) {
+      showToast('当前没有待定或临时失败的邮箱', 'warn');
+      return;
+    }
+    setMobileNavOpen(false);
+    const res = await syncManyAccounts(targets, {
+      silent: true,
+      autoRetryErrors: false,
+      label: '补刷待定/失败邮箱',
+    });
+    const type = res.error > 0 ? 'warn' : 'ok';
+    showToast(
+      `补刷完成：正常 ${res.ok}，Token失效 ${res.expired}，仍失败 ${res.error}${res.added > 0 ? `，新邮件 ${res.added}` : ''}`,
+      type
+    );
+  }
+
+  function startBatchProgress(action, label, total) {
+    stopBatchProgress();
+    state.batchStatus = {
+      action,
+      label,
+      processed: 0,
+      total,
+      startedAt: Date.now(),
+      elapsedSec: 0,
+    };
+    renderMailProgressBanner();
+    state.batchTimerId = setInterval(() => {
+      if (!state.batchStatus) return;
+      state.batchStatus.elapsedSec = Math.floor((Date.now() - state.batchStatus.startedAt) / 1000);
+      renderMailProgressBanner();
+    }, 500);
+  }
+
+  function stopBatchProgress() {
+    if (state.batchTimerId) {
+      clearInterval(state.batchTimerId);
+      state.batchTimerId = null;
+    }
+    state.batchStatus = null;
+  }
+
+  async function batchSetReadState(uids, isRead, { exitSelection = true } = {}) {
+    if (!uids || uids.length === 0 || state.batchStatus) return;
+    const uidSet = new Set(uids);
+    const targets = state.emails.filter((m) => uidSet.has(m.uid) && Boolean(m.is_read) !== Boolean(isRead));
+    if (targets.length === 0) {
+      showToast(isRead ? '所选邮件均已为已读状态' : '所选邮件均已为未读状态', 'warn');
+      return;
+    }
+
+    startBatchProgress(isRead ? 'read' : 'unread', isRead ? '正在批量标为已读...' : '正在批量标为未读...', targets.length);
+    renderMailList();
+    try {
+      const chunkSize = 100;
+      for (let i = 0; i < targets.length; i += chunkSize) {
+        const chunk = targets.slice(i, i + chunkSize);
+        chunk.forEach((m) => { m.is_read = Boolean(isRead); });
+        await state.db.putEmailsBulk(chunk);
+        if (state.batchStatus) {
+          state.batchStatus.processed = Math.min(targets.length, i + chunk.length);
+          renderMailProgressBanner();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      if (exitSelection) {
+        state.mailSelectionMode = false;
+        state.selectedEmailUids.clear();
+        state.mailLastClickedIdx = -1;
+      }
+      showToast(`已将 ${targets.length} 封邮件标为${isRead ? '已读' : '未读'}`, 'ok');
+    } finally {
+      stopBatchProgress();
       renderAll();
     }
   }
 
-  async function syncManyAccounts(accountList, { silent = true } = {}) {
-    if (!accountList || accountList.length === 0) return;
-    await runWithConcurrency(accountList, state.settings.concurrency || 3, async (acc) => {
-      await syncOneAccount(acc.id, { silent });
-    });
+  async function batchDeleteEmails(uids, { confirmMessage = '' } = {}) {
+    if (!uids || uids.length === 0 || state.batchStatus) return;
+    const uniqueUids = Array.from(new Set(uids));
+    const msg = confirmMessage || `确定删除选中的 ${uniqueUids.length} 封本地缓存邮件吗？\n（仅清除浏览器本地 IndexedDB 缓存，不会删除邮箱账号与 Token）`;
+    if (!window.confirm(msg)) return;
+
+    startBatchProgress('delete', '正在删除本地缓存邮件...', uniqueUids.length);
+    renderMailList();
+    try {
+      const chunkSize = 100;
+      const deletedSet = new Set(uniqueUids);
+      for (let i = 0; i < uniqueUids.length; i += chunkSize) {
+        const chunk = uniqueUids.slice(i, i + chunkSize);
+        await state.db.deleteEmailsBulk(chunk);
+        if (state.batchStatus) {
+          state.batchStatus.processed = Math.min(uniqueUids.length, i + chunk.length);
+          renderMailProgressBanner();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      state.emails = state.emails.filter((m) => !deletedSet.has(m.uid));
+      if (state.selectedEmailUid && deletedSet.has(state.selectedEmailUid)) {
+        state.selectedEmailUid = null;
+      }
+      state.mailSelectionMode = false;
+      state.selectedEmailUids.clear();
+      state.mailLastClickedIdx = -1;
+      showToast(`已删除 ${uniqueUids.length} 封本地缓存邮件`, 'ok');
+    } finally {
+      stopBatchProgress();
+      renderAll();
+    }
   }
 
   /**
@@ -1108,9 +1679,9 @@
     const includeSettings = supportsSettings && chkSettings.checked;
 
     let target = state.accounts;
-    if (scope === 'active') target = state.accounts.filter((a) => a.status === 'active');
-    else if (scope === 'empty') target = state.accounts.filter((a) => a.status === 'empty' || a.status === 'idle');
-    else if (scope === 'expired') target = state.accounts.filter((a) => a.status === 'expired');
+    if (scope === 'active') target = state.accounts.filter((a) => core.isHealthyAccount(a));
+    else if (scope === 'pending' || scope === 'empty') target = state.accounts.filter((a) => core.isRetryableAccount(a));
+    else if (scope === 'expired') target = state.accounts.filter((a) => core.normalizeAccountStatus(a) === 'expired');
     else if (scope === 'selected') target = state.accounts.filter((a) => state.selectedAccountIds.has(a.id));
 
     const content = core.serializeExportData({
@@ -1134,6 +1705,7 @@
   }
 
   function openModal(id) {
+    setMobileNavOpen(false);
     if (id === 'createModal') {
       syncCreateModalFromSettings();
     } else if (id === 'importModal') {
@@ -1268,19 +1840,55 @@
       clearInterval(state.pollTimerId);
       state.pollTimerId = null;
     }
-    if (state.isPolling) {
+    state.pausedByVisibility = Boolean(state.isPolling && document.hidden);
+    if (state.isPolling && !document.hidden) {
       const intervalMs = Math.max(5000, (Number(state.settings.pollInterval) || 30) * 1000);
       state.pollTimerId = setInterval(() => {
-        const activeTargets = state.accounts.filter((a) => a.status !== 'expired');
-        if (activeTargets.length > 0 && state.runningJobs === 0) {
-          syncManyAccounts(activeTargets, { silent: true });
+        if (document.hidden) return;
+        const activeTargets = state.accounts.filter((a) => core.normalizeAccountStatus(a) !== 'expired');
+        if (activeTargets.length > 0 && state.runningJobs === 0 && !(state.syncProgress && state.syncProgress.active)) {
+          syncManyAccounts(activeTargets, { silent: true, label: '后台自动定时刷新' });
         }
       }, intervalMs);
     }
     renderStatsAndSidebar();
   }
 
+  function handleVisibilityChange() {
+    if (!state.isPolling) return;
+    if (document.hidden) {
+      updatePollingTimer();
+    } else {
+      updatePollingTimer();
+      const activeTargets = state.accounts.filter((a) => core.normalizeAccountStatus(a) !== 'expired');
+      if (activeTargets.length > 0 && state.runningJobs === 0 && !(state.syncProgress && state.syncProgress.active)) {
+        syncManyAccounts(activeTargets, { silent: true, label: '返回前台自动补检' });
+      }
+    }
+  }
+
   function bindEvents() {
+    // Visibility change listener for background tab polling standby
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    // Mobile drawer controls & Escape key handling
+    el('btnMobileMenu').addEventListener('click', () => setMobileNavOpen(!state.mobileNavOpen));
+    el('btnMobileDrawerClose').addEventListener('click', () => setMobileNavOpen(false));
+    el('mobileDrawerBackdrop').addEventListener('click', () => setMobileNavOpen(false));
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (state.mobileNavOpen) {
+        setMobileNavOpen(false);
+        return;
+      }
+      if (state.switcherOpen) {
+        state.switcherOpen = false;
+        renderSwitcher();
+        return;
+      }
+      document.querySelectorAll('.modal-backdrop:not(.hidden)').forEach((bd) => bd.classList.add('hidden'));
+    });
+
     // Modal close buttons & backdrop click
     document.querySelectorAll('[data-close-modal]').forEach((btn) => {
       btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
@@ -1356,8 +1964,10 @@
       const val = btn.dataset.selectAccount;
       state.selectedAccountId = val === '__all__' ? null : val;
       state.selectedEmailUid = null;
+      resetMailViewState();
       if (state.activeFolder === 'accounts') state.activeFolder = 'inbox';
       state.switcherOpen = false;
+      setMobileNavOpen(false);
       renderAll();
     });
     document.addEventListener('click', (e) => {
@@ -1371,6 +1981,8 @@
     document.querySelectorAll('.nav-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.activeFolder = btn.dataset.folder;
+        resetMailViewState();
+        setMobileNavOpen(false);
         renderAll();
       });
     });
@@ -1402,20 +2014,27 @@
 
     // Batch actions in sidebar
     el('btnSyncAll').addEventListener('click', () => {
-      const list = state.accounts.filter((a) => a.status !== 'expired');
+      const list = state.accounts.filter((a) => core.normalizeAccountStatus(a) !== 'expired');
       if (list.length === 0) {
         showToast('没有可同步的有效邮箱', 'warn');
         return;
       }
-      syncManyAccounts(list, { silent: true }).then(() => showToast('全部邮箱同步完成', 'ok'));
+      setMobileNavOpen(false);
+      syncManyAccounts(list, { silent: true, label: '正在同步全部邮箱' }).then((res) => {
+        const msg = `同步完成：正常 ${res.ok}，失效 ${res.expired}${res.error > 0 ? `，临时失败 ${res.error}` : ''}${res.added > 0 ? `，新邮件 ${res.added}` : ''}`;
+        showToast(msg, res.error > 0 ? 'warn' : 'ok');
+      });
     });
+    el('btnRetryPendingNav').addEventListener('click', retryPendingAccounts);
     el('btnReapplyAllExpired').addEventListener('click', () => {
-      const expired = state.accounts.filter((a) => a.status === 'expired');
+      setMobileNavOpen(false);
+      const expired = state.accounts.filter((a) => core.normalizeAccountStatus(a) === 'expired');
       batchReapplyAccounts(expired);
     });
     el('btnPurgeExpired').addEventListener('click', async () => {
-      const expired = state.accounts.filter((a) => a.status === 'expired');
+      const expired = state.accounts.filter((a) => core.normalizeAccountStatus(a) === 'expired');
       if (expired.length === 0) return;
+      setMobileNavOpen(false);
       const ids = new Set(expired.map((a) => a.id));
       state.accounts = state.accounts.filter((a) => !ids.has(a.id));
       state.emails = state.emails.filter((e) => !ids.has(e.account_id));
@@ -1428,11 +2047,13 @@
     // Mail list interactions
     el('mailSearchInput').addEventListener('input', (e) => {
       state.mailSearch = e.target.value;
+      resetMailViewState();
       renderMailList();
     });
     document.querySelectorAll('.subtab').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.subFilter = btn.dataset.subfilter;
+        resetMailViewState();
         renderMailList();
       });
     });
@@ -1440,19 +2061,138 @@
       if (state.selectedAccountId) {
         syncOneAccount(state.selectedAccountId);
       } else {
-        syncManyAccounts(state.accounts.filter((a) => a.status !== 'expired'), { silent: true });
+        const list = state.accounts.filter((a) => core.normalizeAccountStatus(a) !== 'expired');
+        syncManyAccounts(list, { silent: true, label: '正在刷新邮箱' });
       }
     });
+
+    // Mail quick actions & batch selection controls
+    el('btnEnterBatchMode').addEventListener('click', () => {
+      state.mailSelectionMode = true;
+      state.selectedEmailUids.clear();
+      state.mailLastClickedIdx = -1;
+      renderMailList();
+    });
+    el('btnExitBatchMode').addEventListener('click', () => {
+      state.mailSelectionMode = false;
+      state.selectedEmailUids.clear();
+      state.mailLastClickedIdx = -1;
+      renderMailList();
+    });
+    el('btnMarkAllRead').addEventListener('click', () => {
+      const { list } = getFilteredEmails();
+      const unreadUids = list.filter((m) => !m.is_read).map((m) => m.uid);
+      batchSetReadState(unreadUids, true, { exitSelection: false });
+    });
+    el('btnDeleteAllMails').addEventListener('click', () => {
+      const { list } = getFilteredEmails();
+      if (list.length === 0) return;
+      batchDeleteEmails(list.map((m) => m.uid), {
+        confirmMessage: `确定删除当前筛选列表中的全部 ${list.length} 封本地缓存邮件吗？\n（仅清除浏览器本地 IndexedDB 缓存，不会删除邮箱账号与 Token）`,
+      });
+    });
+    el('chkBatchSelectAll').addEventListener('change', (e) => {
+      const { list } = getFilteredEmails();
+      const displayed = list.slice(0, state.mailDisplayLimit);
+      if (e.target.checked) {
+        displayed.forEach((m) => state.selectedEmailUids.add(m.uid));
+      } else {
+        list.forEach((m) => state.selectedEmailUids.delete(m.uid));
+      }
+      renderMailList();
+    });
+    el('btnSelectAllFiltered').addEventListener('click', () => {
+      const { list } = getFilteredEmails();
+      list.forEach((m) => state.selectedEmailUids.add(m.uid));
+      renderMailList();
+    });
+    el('btnBatchMarkRead').addEventListener('click', () => {
+      const { list } = getFilteredEmails();
+      const filteredSet = new Set(list.map((m) => m.uid));
+      const targetUids = Array.from(state.selectedEmailUids).filter((uid) => filteredSet.has(uid));
+      batchSetReadState(targetUids, true, { exitSelection: true });
+    });
+    el('btnBatchMarkUnread').addEventListener('click', () => {
+      const { list } = getFilteredEmails();
+      const filteredSet = new Set(list.map((m) => m.uid));
+      const targetUids = Array.from(state.selectedEmailUids).filter((uid) => filteredSet.has(uid));
+      batchSetReadState(targetUids, false, { exitSelection: true });
+    });
+    el('btnBatchDelete').addEventListener('click', () => {
+      const { list } = getFilteredEmails();
+      const filteredSet = new Set(list.map((m) => m.uid));
+      const targetUids = Array.from(state.selectedEmailUids).filter((uid) => filteredSet.has(uid));
+      batchDeleteEmails(targetUids);
+    });
+
     el('mailListContainer').addEventListener('click', async (e) => {
+      if (e.target.closest('#btnLoadMoreMails')) {
+        state.mailDisplayLimit += 50;
+        renderMailList();
+        return;
+      }
+
       const codeBtn = e.target.closest('[data-copy-code]');
       if (codeBtn) {
         e.stopPropagation();
-        copyText(codeBtn.dataset.copyCode, '验证码');
+        copyText(codeBtn.dataset.copyCode, '验证码', codeBtn);
         return;
       }
+
+      const chkWrap = e.target.closest('[data-mail-chk-wrap]');
+      if (chkWrap) {
+        e.stopPropagation();
+        const chk = e.target.matches('[data-mail-chk]') ? e.target : null;
+        if (!chk) return;
+        const uid = chk.dataset.mailChk;
+        const idx = Number(chk.dataset.mailIdx);
+        const shouldSelect = chk.checked;
+        state.mailSelectionMode = true;
+        const { list } = getFilteredEmails();
+        const displayedIds = list.slice(0, state.mailDisplayLimit).map((m) => m.uid);
+        if (e.shiftKey && state.mailLastClickedIdx >= 0) {
+          state.selectedEmailUids = core.computeShiftSelection(
+            displayedIds,
+            state.selectedEmailUids,
+            state.mailLastClickedIdx,
+            idx,
+            shouldSelect
+          );
+        } else {
+          if (shouldSelect) state.selectedEmailUids.add(uid);
+          else state.selectedEmailUids.delete(uid);
+        }
+        state.mailLastClickedIdx = idx;
+        renderMailList();
+        return;
+      }
+
       const card = e.target.closest('[data-select-email]');
       if (!card) return;
       const uid = card.dataset.selectEmail;
+      const idx = Number(card.dataset.mailIdx);
+
+      if (state.mailSelectionMode) {
+        const shouldSelect = !state.selectedEmailUids.has(uid);
+        const { list } = getFilteredEmails();
+        const displayedIds = list.slice(0, state.mailDisplayLimit).map((m) => m.uid);
+        if (e.shiftKey && state.mailLastClickedIdx >= 0) {
+          state.selectedEmailUids = core.computeShiftSelection(
+            displayedIds,
+            state.selectedEmailUids,
+            state.mailLastClickedIdx,
+            idx,
+            shouldSelect
+          );
+        } else {
+          if (shouldSelect) state.selectedEmailUids.add(uid);
+          else state.selectedEmailUids.delete(uid);
+        }
+        state.mailLastClickedIdx = idx;
+        renderMailList();
+        return;
+      }
+
       state.selectedEmailUid = uid;
       const email = state.emails.find((m) => m.uid === uid);
       if (email && !email.is_read) {
@@ -1464,6 +2204,11 @@
 
     // Mail display delegated actions
     el('mailDisplayContainer').addEventListener('click', async (e) => {
+      if (e.target.closest('[data-mobile-back]')) {
+        state.selectedEmailUid = null;
+        renderAll();
+        return;
+      }
       if (e.target.id === 'btnWelcomeQuickApply') {
         syncCreateModalFromSettings();
         executeBatchCreate({ countOverride: 1 });
@@ -1479,13 +2224,13 @@
       }
       const copyCodeBtn = e.target.closest('[data-copy-code]');
       if (copyCodeBtn) {
-        copyText(copyCodeBtn.dataset.copyCode, '验证码');
+        copyText(copyCodeBtn.dataset.copyCode, '验证码', copyCodeBtn);
         return;
       }
       const viewBtn = e.target.closest('[data-mail-view]');
       if (viewBtn) {
         state.mailView = viewBtn.dataset.mailView;
-        renderMailDisplay();
+        renderMailDisplay({ force: true });
         return;
       }
       const toggleReadBtn = e.target.closest('[data-toggle-read]');
@@ -1502,6 +2247,7 @@
       if (delEmailBtn) {
         const uid = delEmailBtn.dataset.deleteEmail;
         state.emails = state.emails.filter((m) => m.uid !== uid);
+        state.selectedEmailUids.delete(uid);
         if (state.selectedEmailUid === uid) state.selectedEmailUid = null;
         await state.db.deleteEmail(uid);
         renderAll();
@@ -1520,63 +2266,106 @@
     });
 
     // AccountManager interactions
+    el('btnRetryPendingManager').addEventListener('click', retryPendingAccounts);
     el('accSearchInput').addEventListener('input', (e) => {
       state.accSearch = e.target.value;
+      state.accPage = 1;
       renderAccountManager();
     });
     el('accSortSelect').addEventListener('change', (e) => {
       state.accSort = e.target.value;
+      state.accPage = 1;
       renderAccountManager();
     });
     el('accStatusFilter').addEventListener('change', (e) => {
       state.accStatusFilter = e.target.value;
+      state.accPage = 1;
       renderAccountManager();
     });
     el('chkAllAccounts').addEventListener('change', (e) => {
-      const list = getFilteredSortedAccounts();
-      if (e.target.checked) list.forEach((a) => state.selectedAccountIds.add(a.id));
-      else list.forEach((a) => state.selectedAccountIds.delete(a.id));
+      const paged = core.paginateList(getFilteredSortedAccounts(), state.accPage, state.accPageSize);
+      if (e.target.checked) paged.items.forEach((a) => state.selectedAccountIds.add(a.id));
+      else paged.items.forEach((a) => state.selectedAccountIds.delete(a.id));
       renderAccountManager();
     });
-    el('btnCopyFilteredMails').addEventListener('click', () => {
+    el('btnCopyFilteredMails').addEventListener('click', (e) => {
       const list = getFilteredSortedAccounts();
-      if (list.length > 0) copyText(list.map((a) => a.mail).join('\n'), `全部 ${list.length} 个邮箱`);
+      if (list.length > 0) copyText(list.map((a) => a.mail).join('\n'), `全部 ${list.length} 个邮箱`, e.currentTarget);
     });
     el('btnSyncSelected').addEventListener('click', () => {
       const selected = state.accounts.filter((a) => state.selectedAccountIds.has(a.id));
       const targets = selected.length > 0 ? selected : getFilteredSortedAccounts();
-      syncManyAccounts(targets, { silent: true }).then(() => showToast(`已同步 ${targets.length} 个邮箱`, 'ok'));
+      syncManyAccounts(targets, { silent: true, label: '正在同步选中邮箱' }).then((res) => {
+        showToast(`同步完成：正常 ${res.ok}，失效 ${res.expired}${res.error > 0 ? `，失败 ${res.error}` : ''}`, res.error > 0 ? 'warn' : 'ok');
+      });
     });
     el('btnReapplySelected').addEventListener('click', () => {
       const selected = state.accounts.filter((a) => state.selectedAccountIds.has(a.id));
-      const targets = selected.length > 0 ? selected : state.accounts.filter((a) => a.status === 'expired');
+      const targets = selected.length > 0 ? selected : state.accounts.filter((a) => core.normalizeAccountStatus(a) === 'expired');
       batchReapplyAccounts(targets);
     });
 
-    el('accTableBody').addEventListener('change', (e) => {
+    // AccountManager pagination controls
+    el('accPageSizeSelect').addEventListener('change', (e) => {
+      state.accPageSize = Math.max(10, Number(e.target.value) || 50);
+      state.accPage = 1;
+      renderAccountManager();
+    });
+    el('btnAccPageFirst').addEventListener('click', () => {
+      state.accPage = 1;
+      renderAccountManager();
+    });
+    el('btnAccPagePrev').addEventListener('click', () => {
+      state.accPage = Math.max(1, state.accPage - 1);
+      renderAccountManager();
+    });
+    el('btnAccPageNext').addEventListener('click', () => {
+      const paged = core.paginateList(getFilteredSortedAccounts(), state.accPage, state.accPageSize);
+      state.accPage = Math.min(paged.totalPages, state.accPage + 1);
+      renderAccountManager();
+    });
+    el('btnAccPageLast').addEventListener('click', () => {
+      const paged = core.paginateList(getFilteredSortedAccounts(), state.accPage, state.accPageSize);
+      state.accPage = paged.totalPages;
+      renderAccountManager();
+    });
+    const jumpAccPage = () => {
+      const target = Number(el('inputAccPageJump').value);
+      if (Number.isFinite(target) && target >= 1) {
+        state.accPage = Math.trunc(target);
+        renderAccountManager();
+      }
+    };
+    el('btnAccPageJump').addEventListener('click', jumpAccPage);
+    el('inputAccPageJump').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') jumpAccPage();
+    });
+
+    const handleAccountListChange = (e) => {
       const chk = e.target.closest('[data-acc-chk]');
       if (!chk) return;
       const id = chk.dataset.accChk;
       if (chk.checked) state.selectedAccountIds.add(id);
       else state.selectedAccountIds.delete(id);
       renderAccountManager();
-    });
+    };
 
-    el('accTableBody').addEventListener('click', async (e) => {
+    const handleAccountListClick = async (e) => {
       const copyCode = e.target.closest('[data-copy-code]');
       if (copyCode) {
-        copyText(copyCode.dataset.copyCode, '验证码');
+        copyText(copyCode.dataset.copyCode, '验证码', copyCode);
         return;
       }
       const copyBtn = e.target.closest('[data-copy-text]');
       if (copyBtn) {
-        copyText(copyBtn.dataset.copyText, copyBtn.dataset.copyLabel || '内容');
+        copyText(copyBtn.dataset.copyText, copyBtn.dataset.copyLabel || '内容', copyBtn);
         return;
       }
       const openBtn = e.target.closest('[data-open-acc-inbox]');
       if (openBtn) {
         state.selectedAccountId = openBtn.dataset.openAccInbox;
         state.selectedEmailUid = null;
+        resetMailViewState();
         state.activeFolder = 'inbox';
         renderAll();
         return;
@@ -1607,7 +2396,12 @@
         renderAll();
         showToast('已删除邮箱及其本地缓存邮件', 'ok');
       }
-    });
+    };
+
+    el('accTableBody').addEventListener('change', handleAccountListChange);
+    el('accTableBody').addEventListener('click', handleAccountListClick);
+    el('accCardsContainer').addEventListener('change', handleAccountListChange);
+    el('accCardsContainer').addEventListener('click', handleAccountListClick);
 
     // Import modal interactions
     const dz = el('importDropzone');

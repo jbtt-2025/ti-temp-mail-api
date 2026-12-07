@@ -603,6 +603,96 @@
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
+  /**
+   * Fixed-width 24h time string (HH:mm:ss) for anti-jitter table columns.
+   */
+  function formatTime24(ts) {
+    const ms = toTimestampMs(ts);
+    if (!Number.isFinite(ms)) return '未同步';
+    const d = new Date(ms);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  /**
+   * Normalize account status into canonical semantic states:
+   * - 'active'   : healthy synced mailbox (legacy 'empty' merges into 'active')
+   * - 'idle'     : not yet synced
+   * - 'error'    : transient network / 5xx error (retryable)
+   * - 'expired'  : confirmed 401 token failure (not retryable without re-apply)
+   * - 'fetching' : sync in progress
+   */
+  function normalizeAccountStatus(acc) {
+    if (!acc) return 'idle';
+    const raw = typeof acc === 'string' ? acc : acc.status;
+    if (raw === 'fetching' || raw === 'expired' || raw === 'error' || raw === 'idle') {
+      return raw;
+    }
+    if (raw === 'active' || raw === 'empty') {
+      return 'active';
+    }
+    if (typeof acc === 'object' && acc.last_checked_at) {
+      return 'active';
+    }
+    return 'idle';
+  }
+
+  function isHealthyAccount(acc) {
+    return normalizeAccountStatus(acc) === 'active';
+  }
+
+  function isRetryableAccount(acc) {
+    const st = normalizeAccountStatus(acc);
+    return st === 'idle' || st === 'error';
+  }
+
+  /**
+   * Safe pagination slice with clamped page bounds and 1-based start/end indices.
+   */
+  function paginateList(items, page = 1, pageSize = 50) {
+    const list = Array.isArray(items) ? items : [];
+    const safePageSize = Math.max(1, Math.trunc(Number(pageSize) || 50));
+    const total = list.length;
+    const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+    const safePage = Math.min(totalPages, Math.max(1, Math.trunc(Number(page) || 1)));
+    const startIdx = (safePage - 1) * safePageSize;
+    const sliced = list.slice(startIdx, startIdx + safePageSize);
+    const start = total === 0 ? 0 : startIdx + 1;
+    const end = total === 0 ? 0 : startIdx + sliced.length;
+    return {
+      items: sliced,
+      page: safePage,
+      pageSize: safePageSize,
+      total,
+      totalPages,
+      start,
+      end,
+    };
+  }
+
+  /**
+   * Compute Shift+Click range selection on an ordered list of IDs.
+   */
+  function computeShiftSelection(orderedIds, currentSelectedSet, anchorIdx, targetIdx, shouldSelect = true) {
+    const next = new Set(
+      currentSelectedSet instanceof Set
+        ? currentSelectedSet
+        : Array.isArray(currentSelectedSet)
+          ? currentSelectedSet
+          : []
+    );
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) return next;
+    if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= orderedIds.length) return next;
+    const validAnchor = Number.isInteger(anchorIdx) && anchorIdx >= 0 && anchorIdx < orderedIds.length ? anchorIdx : targetIdx;
+    const from = Math.min(validAnchor, targetIdx);
+    const to = Math.max(validAnchor, targetIdx);
+    for (let i = from; i <= to; i++) {
+      if (shouldSelect) next.add(orderedIds[i]);
+      else next.delete(orderedIds[i]);
+    }
+    return next;
+  }
+
   return {
     DEFAULT_UPSTREAM_URL,
     DEFAULT_SETTINGS,
@@ -625,5 +715,11 @@
     escapeHtml,
     formatRelativeTime,
     formatDateTime,
+    formatTime24,
+    normalizeAccountStatus,
+    isHealthyAccount,
+    isRetryableAccount,
+    paginateList,
+    computeShiftSelection,
   };
 });
