@@ -1,0 +1,14 @@
+.git
+.github
+.env
+.env.*
+.wrangler
+_site
+dist
+node_modules
+frontend
+worker
+*.db
+*.db-wal
+*.db-shm
+README.md

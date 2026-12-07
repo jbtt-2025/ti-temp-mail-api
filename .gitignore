@@ -1,0 +1,21 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Cloudflare Wrangler & build artifacts
+.wrangler/
+_site/
+dist/
+node_modules/
+
+# Local binaries & SQLite databases
+ti-temp-mail-api
+ti-temp-mail-api.exe
+*.db
+*.db-wal
+*.db-shm
+
+# OS / Editor
+.DS_Store
+Thumbs.db
