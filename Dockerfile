@@ -1,5 +1,5 @@
 # Build stage
-FROM golang:1.22-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 WORKDIR /app
 
@@ -13,7 +13,7 @@ COPY *.go ./
 RUN go build -ldflags="-s -w" -o ti-temp-mail-api .
 
 # Final stage
-FROM alpine:3.19
+FROM alpine:3.25
 
 RUN apk --no-cache add ca-certificates tzdata
 
